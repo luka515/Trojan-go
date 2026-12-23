@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/p4gefau1t/trojan-go/api/service"
 	"github.com/p4gefau1t/trojan-go/common"
@@ -137,7 +138,7 @@ func (o *apiController) Handle() error {
 	if *o.cmd == "" {
 		return common.NewError("")
 	}
-	conn, err := grpc.Dial(*o.address, grpc.WithInsecure())
+	conn, err := grpc.Dial(*o.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		log.Error(err)
 		return nil

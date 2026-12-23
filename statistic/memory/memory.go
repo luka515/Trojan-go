@@ -17,22 +17,19 @@ import (
 const Name = "MEMORY"
 
 type User struct {
-	// WARNING: do not change the order of these fields.
-	// 64-bit fields that use `sync/atomic` package functions
-	// must be 64-bit aligned on 32-bit systems.
-	// Reference: https://github.com/golang/go/issues/599
-	// Solution: https://github.com/golang/go/issues/11891#issuecomment-433623786
-	sent      uint64
-	recv      uint64
-	lastSent  uint64
-	lastRecv  uint64
-	sendSpeed uint64
-	recvSpeed uint64
+	// Go 1.19+ typed atomics guarantee 64-bit alignment on 32-bit architectures.
+	sent      atomic.Uint64
+	recv      atomic.Uint64
+	lastSent  atomic.Uint64
+	lastRecv  atomic.Uint64
+	sendSpeed atomic.Uint64
+	recvSpeed atomic.Uint64
 
 	hash        string
-	ipTable     sync.Map
-	ipNum       int32
-	maxIPNum    int
+	ipLock      sync.Mutex
+	ipTable     map[string]struct{}
+	ipNum       atomic.Int32
+	maxIPNum    atomic.Int32
 	limiterLock sync.RWMutex
 	sendLimiter *rate.Limiter
 	recvLimiter *rate.Limiter
@@ -47,57 +44,92 @@ func (u *User) Close() error {
 }
 
 func (u *User) AddIP(ip string) bool {
-	if u.maxIPNum <= 0 {
+	maxIP := int(u.maxIPNum.Load())
+	if maxIP <= 0 {
 		return true
 	}
-	_, found := u.ipTable.Load(ip)
-	if found {
+	u.ipLock.Lock()
+	defer u.ipLock.Unlock()
+	if u.ipTable == nil {
+		u.ipTable = make(map[string]struct{})
+	}
+	if _, found := u.ipTable[ip]; found {
 		return true
 	}
-	if int(u.ipNum)+1 > u.maxIPNum {
+	if len(u.ipTable)+1 > maxIP {
 		return false
 	}
-	u.ipTable.Store(ip, true)
-	atomic.AddInt32(&u.ipNum, 1)
+	u.ipTable[ip] = struct{}{}
+	u.ipNum.Store(int32(len(u.ipTable)))
 	return true
 }
 
 func (u *User) DelIP(ip string) bool {
-	if u.maxIPNum <= 0 {
+	if u.maxIPNum.Load() <= 0 {
 		return true
 	}
-	_, found := u.ipTable.Load(ip)
-	if !found {
+	u.ipLock.Lock()
+	defer u.ipLock.Unlock()
+	if _, found := u.ipTable[ip]; !found {
 		return false
 	}
-	u.ipTable.Delete(ip)
-	atomic.AddInt32(&u.ipNum, -1)
+	delete(u.ipTable, ip)
+	u.ipNum.Store(int32(len(u.ipTable)))
 	return true
 }
 
 func (u *User) GetIP() int {
-	return int(u.ipNum)
+	return int(u.ipNum.Load())
 }
 
 func (u *User) SetIPLimit(n int) {
-	u.maxIPNum = n
+	u.maxIPNum.Store(int32(n))
 }
 
 func (u *User) GetIPLimit() int {
-	return u.maxIPNum
+	return int(u.maxIPNum.Load())
+}
+
+func waitLimiter(ctx context.Context, lim *rate.Limiter, n int) {
+	if lim == nil || n <= 0 {
+		return
+	}
+	burst := lim.Burst()
+	if burst <= 0 {
+		return
+	}
+	for n > 0 {
+		chunk := n
+		if chunk > burst {
+			chunk = burst
+		}
+		if err := lim.WaitN(ctx, chunk); err != nil {
+			return
+		}
+		n -= chunk
+	}
 }
 
 func (u *User) AddTraffic(sent, recv int) {
+	// Snapshot limiters under RLock and release before blocking in WaitN,
+	// avoiding starvation/deadlock when SetSpeedLimit acquires write Lock.
 	u.limiterLock.RLock()
-	defer u.limiterLock.RUnlock()
+	sendLim := u.sendLimiter
+	recvLim := u.recvLimiter
+	u.limiterLock.RUnlock()
 
-	if u.sendLimiter != nil && sent >= 0 {
-		u.sendLimiter.WaitN(u.ctx, sent)
-	} else if u.recvLimiter != nil && recv >= 0 {
-		u.recvLimiter.WaitN(u.ctx, recv)
+	if sendLim != nil && sent > 0 {
+		waitLimiter(u.ctx, sendLim, sent)
 	}
-	atomic.AddUint64(&u.sent, uint64(sent))
-	atomic.AddUint64(&u.recv, uint64(recv))
+	if recvLim != nil && recv > 0 {
+		waitLimiter(u.ctx, recvLim, recv)
+	}
+	if sent > 0 {
+		u.sent.Add(uint64(sent))
+	}
+	if recv > 0 {
+		u.recv.Add(uint64(recv))
+	}
 }
 
 func (u *User) SetSpeedLimit(send, recv int) {
@@ -134,40 +166,49 @@ func (u *User) Hash() string {
 }
 
 func (u *User) SetTraffic(send, recv uint64) {
-	atomic.StoreUint64(&u.sent, send)
-	atomic.StoreUint64(&u.recv, recv)
+	u.sent.Store(send)
+	u.recv.Store(recv)
 }
 
 func (u *User) GetTraffic() (uint64, uint64) {
-	return atomic.LoadUint64(&u.sent), atomic.LoadUint64(&u.recv)
+	return u.sent.Load(), u.recv.Load()
 }
 
 func (u *User) ResetTraffic() (uint64, uint64) {
-	sent := atomic.SwapUint64(&u.sent, 0)
-	recv := atomic.SwapUint64(&u.recv, 0)
-	atomic.StoreUint64(&u.lastSent, 0)
-	atomic.StoreUint64(&u.lastRecv, 0)
+	sent := u.sent.Swap(0)
+	recv := u.recv.Swap(0)
+	u.lastSent.Store(0)
+	u.lastRecv.Store(0)
 	return sent, recv
 }
 
 func (u *User) speedUpdater() {
 	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-u.ctx.Done():
 			return
 		case <-ticker.C:
 			sent, recv := u.GetTraffic()
-			atomic.StoreUint64(&u.sendSpeed, sent-u.lastSent)
-			atomic.StoreUint64(&u.recvSpeed, recv-u.lastRecv)
-			atomic.StoreUint64(&u.lastSent, sent)
-			atomic.StoreUint64(&u.lastRecv, recv)
+			lastSent := u.lastSent.Swap(sent)
+			lastRecv := u.lastRecv.Swap(recv)
+			if sent >= lastSent {
+				u.sendSpeed.Store(sent - lastSent)
+			} else {
+				u.sendSpeed.Store(0)
+			}
+			if recv >= lastRecv {
+				u.recvSpeed.Store(recv - lastRecv)
+			} else {
+				u.recvSpeed.Store(0)
+			}
 		}
 	}
 }
 
 func (u *User) GetSpeed() (uint64, uint64) {
-	return atomic.LoadUint64(&u.sendSpeed), atomic.LoadUint64(&u.recvSpeed)
+	return u.sendSpeed.Load(), u.recvSpeed.Load()
 }
 
 type Authenticator struct {
@@ -188,22 +229,25 @@ func (a *Authenticator) AddUser(hash string) error {
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	meter := &User{
-		hash:   hash,
-		ctx:    ctx,
-		cancel: cancel,
+		hash:    hash,
+		ipTable: make(map[string]struct{}),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+	if _, loaded := a.users.LoadOrStore(hash, meter); loaded {
+		cancel()
+		return common.NewError("hash " + hash + " is already exist")
 	}
 	go meter.speedUpdater()
-	a.users.Store(hash, meter)
 	return nil
 }
 
 func (a *Authenticator) DelUser(hash string) error {
-	meter, found := a.users.Load(hash)
+	meter, found := a.users.LoadAndDelete(hash)
 	if !found {
 		return common.NewError("hash " + hash + " not found")
 	}
 	meter.(*User).Close()
-	a.users.Delete(hash)
 	return nil
 }
 
@@ -217,6 +261,11 @@ func (a *Authenticator) ListUsers() []statistic.User {
 }
 
 func (a *Authenticator) Close() error {
+	a.users.Range(func(k, v interface{}) bool {
+		v.(*User).Close()
+		a.users.Delete(k)
+		return true
+	})
 	return nil
 }
 

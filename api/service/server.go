@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
-	"io/ioutil"
+	"os"
 	"net"
 
 	"google.golang.org/grpc"
@@ -89,8 +89,8 @@ func (s *ServerAPI) SetUsers(stream TrojanServerService_SetUsersServer) error {
 		if err != nil {
 			return err
 		}
-		if req.Status == nil {
-			return common.NewError("status is unspecified")
+		if req.Status == nil || req.Status.User == nil {
+			return common.NewError("status or user is unspecified")
 		}
 		if req.Status.User.Hash == "" {
 			req.Status.User.Hash = common.SHA224String(req.Status.User.Password)
@@ -101,18 +101,18 @@ func (s *ServerAPI) SetUsers(stream TrojanServerService_SetUsersServer) error {
 				err = common.NewError("failed to add new user").Base(err)
 				break
 			}
+			valid, user := s.auth.AuthUser(req.Status.User.Hash)
+			if !valid {
+				err = common.NewError("failed to auth new user").Base(err)
+				break
+			}
 			if req.Status.SpeedLimit != nil {
-				valid, user := s.auth.AuthUser(req.Status.User.Hash)
-				if !valid {
-					err = common.NewError("failed to auth new user").Base(err)
-					continue
-				}
-				if req.Status.SpeedLimit != nil {
-					user.SetSpeedLimit(int(req.Status.SpeedLimit.DownloadSpeed), int(req.Status.SpeedLimit.UploadSpeed))
-				}
-				if req.Status.TrafficTotal != nil {
-					user.SetTraffic(req.Status.TrafficTotal.DownloadTraffic, req.Status.TrafficTotal.UploadTraffic)
-				}
+				user.SetSpeedLimit(int(req.Status.SpeedLimit.DownloadSpeed), int(req.Status.SpeedLimit.UploadSpeed))
+			}
+			if req.Status.TrafficTotal != nil {
+				user.SetTraffic(req.Status.TrafficTotal.DownloadTraffic, req.Status.TrafficTotal.UploadTraffic)
+			}
+			if req.Status.IpLimit > 0 {
 				user.SetIPLimit(int(req.Status.IpLimit))
 			}
 		case SetUsersRequest_Delete:
@@ -190,6 +190,7 @@ func newAPIServer(cfg *Config) (*grpc.Server, error) {
 			return nil, common.NewError("failed to load key pair").Base(err)
 		}
 		tlsConfig := &tls.Config{
+			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{keyPair},
 		}
 		if cfg.API.SSL.VerifyClient {
@@ -197,7 +198,7 @@ func newAPIServer(cfg *Config) (*grpc.Server, error) {
 			tlsConfig.ClientCAs = x509.NewCertPool()
 			for _, path := range cfg.API.SSL.ClientCertPath {
 				log.Debug("loading client cert: " + path)
-				certBytes, err := ioutil.ReadFile(path)
+				certBytes, err := os.ReadFile(path)
 				if err != nil {
 					return nil, common.NewError("failed to load cert file").Base(err)
 				}

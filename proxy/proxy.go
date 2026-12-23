@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"io"
 	"math/rand"
 	"net"
 	"os"
@@ -22,13 +21,16 @@ const (
 
 // Proxy relay connections and packets
 type Proxy struct {
-	sources []tunnel.Server
-	sink    tunnel.Client
-	ctx     context.Context
-	cancel  context.CancelFunc
+	sources    []tunnel.Server
+	sink       tunnel.Client
+	ctx        context.Context
+	cancel     context.CancelFunc
+	metrics    *RuntimeMetrics
+	metricsCfg MetricsConfig
 }
 
 func (p *Proxy) Run() error {
+	startMetricsServer(p.ctx, p.metricsCfg, p.metrics)
 	p.relayConnLoop()
 	p.relayPacketLoop()
 	<-p.ctx.Done()
@@ -61,15 +63,20 @@ func (p *Proxy) relayConnLoop() {
 				}
 				go func(inbound tunnel.Conn) {
 					defer inbound.Close()
+					p.metrics.ActiveTCPConns.Add(1)
+					p.metrics.TotalTCPConns.Add(1)
+					defer p.metrics.ActiveTCPConns.Add(-1)
+
 					outbound, err := p.sink.DialConn(inbound.Metadata().Address, nil)
 					if err != nil {
+						p.metrics.FailedDials.Add(1)
 						log.Error(common.NewError("proxy failed to dial connection").Base(err))
 						return
 					}
 					defer outbound.Close()
 					errChan := make(chan error, 2)
 					copyConn := func(a, b net.Conn) {
-						_, err := io.Copy(a, b)
+						_, err := common.CopyBuffer(a, b)
 						errChan <- err
 					}
 					go copyConn(inbound, outbound)
@@ -107,16 +114,23 @@ func (p *Proxy) relayPacketLoop() {
 				}
 				go func(inbound tunnel.PacketConn) {
 					defer inbound.Close()
+					p.metrics.ActiveUDPConns.Add(1)
+					p.metrics.TotalUDPConns.Add(1)
+					defer p.metrics.ActiveUDPConns.Add(-1)
+
 					outbound, err := p.sink.DialPacket(nil)
 					if err != nil {
+						p.metrics.FailedDials.Add(1)
 						log.Error(common.NewError("proxy failed to dial packet").Base(err))
 						return
 					}
 					defer outbound.Close()
 					errChan := make(chan error, 2)
 					copyPacket := func(a, b tunnel.PacketConn) {
+						bufPtr := common.GetBuffer8K()
+						defer common.PutBuffer8K(bufPtr)
+						buf := *bufPtr
 						for {
-							buf := make([]byte, MaxPacketSize)
 							n, metadata, err := a.ReadWithMetadata(buf)
 							if err != nil {
 								errChan <- err
@@ -151,11 +165,17 @@ func (p *Proxy) relayPacketLoop() {
 }
 
 func NewProxy(ctx context.Context, cancel context.CancelFunc, sources []tunnel.Server, sink tunnel.Client) *Proxy {
+	var metricsCfg MetricsConfig
+	if cfg, ok := config.FromContext(ctx, Name).(*Config); ok && cfg != nil {
+		metricsCfg = cfg.Metrics
+	}
 	return &Proxy{
-		sources: sources,
-		sink:    sink,
-		ctx:     ctx,
-		cancel:  cancel,
+		sources:    sources,
+		sink:       sink,
+		ctx:        ctx,
+		cancel:     cancel,
+		metrics:    NewRuntimeMetrics(),
+		metricsCfg: metricsCfg,
 	}
 }
 

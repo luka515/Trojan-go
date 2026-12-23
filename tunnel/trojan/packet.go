@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
-	"io/ioutil"
 	"net"
 
 	"github.com/p4gefau1t/trojan-go/common"
@@ -32,11 +31,18 @@ func (c *PacketConn) WriteTo(payload []byte, addr net.Addr) (int, error) {
 }
 
 func (c *PacketConn) WriteWithMetadata(payload []byte, metadata *tunnel.Metadata) (int, error) {
-	packet := make([]byte, 0, MaxPacketSize)
-	w := bytes.NewBuffer(packet)
-	metadata.Address.WriteTo(w)
+	bufPtr := common.GetBuffer8K()
+	defer common.PutBuffer8K(bufPtr)
+
+	w := bytes.NewBuffer((*bufPtr)[:0])
+	if err := metadata.Address.WriteTo(w); err != nil {
+		return 0, err
+	}
 
 	length := len(payload)
+	if length > 65535 {
+		return 0, common.NewError("udp payload exceeds 65535 bytes")
+	}
 	lengthBuf := [2]byte{}
 	crlf := [2]byte{0x0d, 0x0a}
 
@@ -68,9 +74,12 @@ func (c *PacketConn) ReadWithMetadata(payload []byte) (int, *tunnel.Metadata, er
 	if _, err := io.ReadFull(c.Conn, crlf[:]); err != nil {
 		return 0, nil, common.NewError("failed to read crlf")
 	}
+	if crlf[0] != 0x0d || crlf[1] != 0x0a {
+		return 0, nil, common.NewError("invalid crlf in udp packet")
+	}
 
 	if len(payload) < length || length > MaxPacketSize {
-		io.CopyN(ioutil.Discard, c.Conn, int64(length)) // drain the rest of the packet
+		_, _ = io.CopyN(io.Discard, c.Conn, int64(length)) // drain the rest of the packet
 		return 0, nil, common.NewError("incoming packet size is too large")
 	}
 

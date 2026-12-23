@@ -193,6 +193,7 @@ func (c *Client) DialPacket(overlay tunnel.Tunnel) (tunnel.PacketConn, error) {
 	}
 	proxy, err := c.underlay.DialPacket(overlay)
 	if err != nil {
+		directConn.Close()
 		return nil, common.NewError("router failed to dial udp (proxy)").Base(err)
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
@@ -302,7 +303,7 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 	case "block":
 		client.defaultPolicy = Block
 	default:
-		return nil, common.NewError("unknown strategy: " + cfg.Router.DomainStrategy)
+		return nil, common.NewError("unknown default policy: " + cfg.Router.DefaultPolicy)
 	}
 
 	runtime.ReadMemStats(&m1)
@@ -312,6 +313,17 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 	ipCode := loadCode(cfg, "geoip:")
 	for _, c := range ipCode {
 		code := c.code
+		if strings.EqualFold(code, "private") {
+			for _, prefix := range common.PrivateCIDRs() {
+				ipBytes := prefix.Addr().AsSlice()
+				client.cidrs[c.strategy] = append(client.cidrs[c.strategy], &v2router.CIDR{
+					Ip:     ipBytes,
+					Prefix: uint32(prefix.Bits()),
+				})
+			}
+			log.Info("geoip:private loaded from built-in CIDR list")
+			continue
+		}
 		cidrs, err := geodataLoader.LoadIP(cfg.Router.GeoIPFilename, code)
 		if err != nil {
 			log.Error(err)

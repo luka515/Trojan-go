@@ -15,34 +15,47 @@ type WebsocketConfig struct {
 	Enabled bool `json:"enabled" yaml:"enabled"`
 }
 
+type ACMEConfig struct {
+	Enabled      bool     `json:"enabled" yaml:"enabled"`
+	Domains      []string `json:"domains" yaml:"domains"`
+	Email        string   `json:"email" yaml:"email"`
+	CacheDir     string   `json:"cache_dir" yaml:"cache-dir"`
+	HTTPAddr     string   `json:"http_addr" yaml:"http-addr"`
+	DirectoryURL string   `json:"directory_url" yaml:"directory-url"`
+}
+
 type TLSConfig struct {
-	Verify               bool     `json:"verify" yaml:"verify"`
-	VerifyHostName       bool     `json:"verify_hostname" yaml:"verify-hostname"`
-	CertPath             string   `json:"cert" yaml:"cert"`
-	KeyPath              string   `json:"key" yaml:"key"`
-	KeyPassword          string   `json:"key_password" yaml:"key-password"`
-	Cipher               string   `json:"cipher" yaml:"cipher"`
-	PreferServerCipher   bool     `json:"prefer_server_cipher" yaml:"prefer-server-cipher"`
-	SNI                  string   `json:"sni" yaml:"sni"`
-	HTTPResponseFileName string   `json:"plain_http_response" yaml:"plain-http-response"`
-	FallbackHost         string   `json:"fallback_addr" yaml:"fallback-addr"`
-	FallbackPort         int      `json:"fallback_port" yaml:"fallback-port"`
-	ReuseSession         bool     `json:"reuse_session" yaml:"reuse-session"`
-	ALPN                 []string `json:"alpn" yaml:"alpn"`
-	Curves               string   `json:"curves" yaml:"curves"`
-	Fingerprint          string   `json:"fingerprint" yaml:"fingerprint"`
-	KeyLogPath           string   `json:"key_log" yaml:"key-log"`
-	CertCheckRate        int      `json:"cert_check_rate" yaml:"cert-check-rate"`
+	Verify                bool       `json:"verify" yaml:"verify"`
+	VerifyHostName        bool       `json:"verify_hostname" yaml:"verify-hostname"`
+	CertPath              string     `json:"cert" yaml:"cert"`
+	KeyPath               string     `json:"key" yaml:"key"`
+	KeyPassword           string     `json:"key_password" yaml:"key-password"`
+	Cipher                string     `json:"cipher" yaml:"cipher"`
+	PreferServerCipher    bool       `json:"prefer_server_cipher" yaml:"prefer-server-cipher"`
+	SNI                   string     `json:"sni" yaml:"sni"`
+	HTTPResponseFileName  string     `json:"plain_http_response" yaml:"plain-http-response"`
+	FallbackHost          string     `json:"fallback_addr" yaml:"fallback-addr"`
+	FallbackPort          int        `json:"fallback_port" yaml:"fallback-port"`
+	FallbackProxyProtocol bool       `json:"fallback_proxy_protocol" yaml:"fallback-proxy-protocol"`
+	HandshakeTimeout      int        `json:"handshake_timeout" yaml:"handshake-timeout"`
+	ReuseSession          bool       `json:"reuse_session" yaml:"reuse-session"`
+	ALPN                  []string   `json:"alpn" yaml:"alpn"`
+	Curves                string     `json:"curves" yaml:"curves"`
+	Fingerprint           string     `json:"fingerprint" yaml:"fingerprint"`
+	KeyLogPath            string     `json:"key_log" yaml:"key-log"`
+	CertCheckRate         int        `json:"cert_check_rate" yaml:"cert-check-rate"`
+	ACME                  ACMEConfig `json:"acme" yaml:"acme"`
 }
 
 func init() {
 	config.RegisterConfigCreator(Name, func() interface{} {
 		return &Config{
 			TLS: TLSConfig{
-				Verify:         true,
-				VerifyHostName: true,
-				Fingerprint:    "",
-				ALPN:           []string{"http/1.1"},
+				Verify:           true,
+				VerifyHostName:   true,
+				Fingerprint:      "",
+				ALPN:             []string{"http/1.1"},
+				HandshakeTimeout: 15,
 			},
 		}
 	})

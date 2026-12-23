@@ -16,6 +16,8 @@ type Client struct {
 	preferIPv4   bool
 	noDelay      bool
 	keepAlive    bool
+	blockPrivate bool
+	resolver     *fallbackResolver
 	ctx          context.Context
 	cancel       context.CancelFunc
 	forwardProxy bool
@@ -24,9 +26,19 @@ type Client struct {
 	password     string
 }
 
+func (c *Client) getResolver() *fallbackResolver {
+	if c.resolver != nil {
+		return c.resolver
+	}
+	return sharedDefaultResolver
+}
+
 func (c *Client) DialConn(addr *tunnel.Address, _ tunnel.Tunnel) (tunnel.Conn, error) {
 	// forward proxy
 	if c.forwardProxy {
+		if c.blockPrivate && addr.AddressType != tunnel.DomainName && common.IsPrivateIP(addr.IP) {
+			return nil, common.NewError("freedom blocked private address: " + addr.String())
+		}
 		var auth *proxy.Auth
 		if c.username != "" {
 			auth = &proxy.Auth{
@@ -46,18 +58,43 @@ func (c *Client) DialConn(addr *tunnel.Address, _ tunnel.Tunnel) (tunnel.Conn, e
 			Conn: conn,
 		}, nil
 	}
-	network := "tcp"
-	if c.preferIPv4 {
-		network = "tcp4"
+
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	dialer := new(net.Dialer)
-	tcpConn, err := dialer.DialContext(c.ctx, network, addr.String())
+
+	var ips []net.IP
+	if addr.AddressType == tunnel.DomainName {
+		resolved, err := c.getResolver().ResolveIPs(ctx, addr.DomainName, c.preferIPv4)
+		if err != nil {
+			return nil, common.NewError("freedom failed to resolve " + addr.DomainName).Base(err)
+		}
+		ips = resolved
+	} else {
+		if addr.IP == nil {
+			return nil, common.NewError("freedom received nil IP address")
+		}
+		ips = []net.IP{addr.IP}
+	}
+
+	if c.blockPrivate {
+		filtered := make([]net.IP, 0, len(ips))
+		for _, ip := range ips {
+			if !common.IsPrivateIP(ip) {
+				filtered = append(filtered, ip)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, common.NewError("freedom blocked private address: " + addr.String())
+		}
+		ips = filtered
+	}
+
+	tcpConn, err := dialHappyEyeballs(ctx, ips, addr.Port, c.keepAlive, c.noDelay)
 	if err != nil {
 		return nil, common.NewError("freedom failed to dial " + addr.String()).Base(err)
 	}
-
-	tcpConn.(*net.TCPConn).SetKeepAlive(c.keepAlive)
-	tcpConn.(*net.TCPConn).SetNoDelay(c.noDelay)
 	return &Conn{
 		Conn: tcpConn,
 	}, nil
@@ -83,6 +120,7 @@ func (c *Client) DialPacket(tunnel.Tunnel) (tunnel.PacketConn, error) {
 		}
 		socksAddr, err := net.ResolveUDPAddr("udp", resp.Address())
 		if err != nil {
+			packetConn.Close()
 			return nil, common.NewError("freedom recv invalid socks bind addr").Base(err)
 		}
 		return &SocksPacketConn{
@@ -100,7 +138,11 @@ func (c *Client) DialPacket(tunnel.Tunnel) (tunnel.PacketConn, error) {
 		return nil, common.NewError("freedom failed to listen udp socket").Base(err)
 	}
 	return &PacketConn{
-		UDPConn: udpConn.(*net.UDPConn),
+		UDPConn:      udpConn.(*net.UDPConn),
+		resolver:     c.getResolver(),
+		preferIPv4:   c.preferIPv4,
+		blockPrivate: c.blockPrivate,
+		ctx:          c.ctx,
 	}, nil
 }
 
@@ -113,12 +155,20 @@ func NewClient(ctx context.Context, _ tunnel.Client) (*Client, error) {
 	cfg := config.FromContext(ctx, Name).(*Config)
 	addr := tunnel.NewAddressFromHostPort("tcp", cfg.ForwardProxy.ProxyHost, cfg.ForwardProxy.ProxyPort)
 	ctx, cancel := context.WithCancel(ctx)
+	var resolver *fallbackResolver
+	if len(cfg.TCP.DNSServers) > 0 {
+		resolver = newFallbackResolver(cfg.TCP.DNSServers)
+	} else {
+		resolver = sharedDefaultResolver
+	}
 	return &Client{
 		ctx:          ctx,
 		cancel:       cancel,
 		noDelay:      cfg.TCP.NoDelay,
 		keepAlive:    cfg.TCP.KeepAlive,
 		preferIPv4:   cfg.TCP.PreferIPV4,
+		blockPrivate: cfg.TCP.BlockPrivate,
+		resolver:     resolver,
 		forwardProxy: cfg.ForwardProxy.Enabled,
 		proxyAddr:    addr,
 		username:     cfg.ForwardProxy.Username,

@@ -26,50 +26,68 @@ type Authenticator struct {
 	ctx            context.Context
 }
 
+func (a *Authenticator) pullUsers() error {
+	queryCtx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+
+	rows, err := a.db.QueryContext(queryCtx, "SELECT password,quota,download,upload FROM users")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var hash string
+		var quota, download, upload int64
+		if err := rows.Scan(&hash, &quota, &download, &upload); err != nil {
+			log.Error(common.NewError("failed to obtain data from the query result").Base(err))
+			break
+		}
+		if download+upload < quota || quota < 0 {
+			a.AddUser(hash)
+		} else {
+			a.DelUser(hash)
+		}
+	}
+	return rows.Err()
+}
+
 func (a *Authenticator) updater() {
+	checkRate := a.updateDuration
+	if checkRate <= 0 {
+		checkRate = 30 * time.Second
+	}
+	ticker := time.NewTicker(checkRate)
+	defer ticker.Stop()
+
 	for {
 		for _, user := range a.ListUsers() {
 			// swap upload and download for users
 			hash := user.Hash()
 			sent, recv := user.ResetTraffic()
+			if sent == 0 && recv == 0 {
+				continue
+			}
 
-			s, err := a.db.Exec("UPDATE `users` SET `upload`=`upload`+?, `download`=`download`+? WHERE `password`=?;", recv, sent, hash)
+			execCtx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+			s, err := a.db.ExecContext(execCtx, "UPDATE `users` SET `upload`=`upload`+?, `download`=`download`+? WHERE `password`=?;", recv, sent, hash)
+			cancel()
 			if err != nil {
 				log.Error(common.NewError("failed to update data to user table").Base(err))
 				continue
 			}
-			if r, err := s.RowsAffected(); err != nil {
-				if r == 0 {
-					a.DelUser(hash)
-				}
+			if r, err := s.RowsAffected(); err == nil && r == 0 {
+				a.DelUser(hash)
 			}
 		}
 		log.Info("buffered data has been written into the database")
 
-		// update memory
-		rows, err := a.db.Query("SELECT password,quota,download,upload FROM users")
-		if err != nil || rows.Err() != nil {
+		if err := a.pullUsers(); err != nil {
 			log.Error(common.NewError("failed to pull data from the database").Base(err))
-			time.Sleep(a.updateDuration)
-			continue
-		}
-		for rows.Next() {
-			var hash string
-			var quota, download, upload int64
-			err := rows.Scan(&hash, &quota, &download, &upload)
-			if err != nil {
-				log.Error(common.NewError("failed to obtain data from the query result").Base(err))
-				break
-			}
-			if download+upload < quota || quota < 0 {
-				a.AddUser(hash)
-			} else {
-				a.DelUser(hash)
-			}
 		}
 
 		select {
-		case <-time.After(a.updateDuration):
+		case <-ticker.C:
 		case <-a.ctx.Done():
 			log.Debug("MySQL daemon exiting...")
 			return
@@ -77,9 +95,24 @@ func (a *Authenticator) updater() {
 	}
 }
 
+func (a *Authenticator) Close() error {
+	_ = a.Authenticator.Close()
+	if a.db != nil {
+		return a.db.Close()
+	}
+	return nil
+}
+
 func connectDatabase(driverName, username, password, ip string, port int, dbName string) (*sql.DB, error) {
-	path := strings.Join([]string{username, ":", password, "@tcp(", ip, ":", fmt.Sprintf("%d", port), ")/", dbName, "?charset=utf8"}, "")
-	return sql.Open(driverName, path)
+	path := strings.Join([]string{username, ":", password, "@tcp(", ip, ":", fmt.Sprintf("%d", port), ")/", dbName, "?charset=utf8&timeout=10s"}, "")
+	db, err := sql.Open(driverName, path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	return db, nil
 }
 
 func NewAuthenticator(ctx context.Context) (statistic.Authenticator, error) {
@@ -97,6 +130,7 @@ func NewAuthenticator(ctx context.Context) (statistic.Authenticator, error) {
 	}
 	memoryAuth, err := memory.NewAuthenticator(ctx)
 	if err != nil {
+		db.Close()
 		return nil, err
 	}
 	a := &Authenticator{

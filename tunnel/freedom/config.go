@@ -10,9 +10,11 @@ type Config struct {
 }
 
 type TCPConfig struct {
-	PreferIPV4 bool `json:"prefer_ipv4" yaml:"prefer-ipv4"`
-	KeepAlive  bool `json:"keep_alive" yaml:"keep-alive"`
-	NoDelay    bool `json:"no_delay" yaml:"no-delay"`
+	PreferIPV4   bool     `json:"prefer_ipv4" yaml:"prefer-ipv4"`
+	KeepAlive    bool     `json:"keep_alive" yaml:"keep-alive"`
+	NoDelay      bool     `json:"no_delay" yaml:"no-delay"`
+	BlockPrivate bool     `json:"block_private" yaml:"block-private"`
+	DNSServers   []string `json:"dns_servers" yaml:"dns-servers"`
 }
 
 type ForwardProxyConfig struct {
@@ -27,9 +29,10 @@ func init() {
 	config.RegisterConfigCreator(Name, func() interface{} {
 		return &Config{
 			TCP: TCPConfig{
-				PreferIPV4: false,
-				NoDelay:    true,
-				KeepAlive:  true,
+				PreferIPV4:   false,
+				NoDelay:      true,
+				KeepAlive:    true,
+				BlockPrivate: false,
 			},
 		}
 	})

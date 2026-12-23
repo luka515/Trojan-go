@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/p4gefau1t/trojan-go/common"
 	"github.com/p4gefau1t/trojan-go/config"
@@ -37,30 +38,40 @@ func (s *Server) acceptConnLoop() {
 				continue
 			}
 		}
-		rewindConn := common.NewRewindConn(conn)
-		rewindConn.SetBufferSize(16)
-		buf := [3]byte{}
-		_, err = rewindConn.Read(buf[:])
-		rewindConn.Rewind()
-		rewindConn.StopBuffering()
-		if err != nil {
-			log.Error(common.NewError("failed to detect proxy protocol type").Base(err))
-			continue
-		}
-		s.socksLock.RLock()
-		if buf[0] == 5 && s.nextSocks {
-			s.socksLock.RUnlock()
-			log.Debug("socks5 connection")
-			s.socksConn <- &freedom.Conn{
-				Conn: rewindConn,
+		go func(conn net.Conn) {
+			rewindConn := common.NewRewindConn(conn)
+			rewindConn.SetBufferSize(16)
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			buf := [3]byte{}
+			_, err := rewindConn.Read(buf[:])
+			_ = conn.SetReadDeadline(time.Time{})
+			rewindConn.Rewind()
+			rewindConn.StopBuffering()
+			if err != nil {
+				conn.Close()
+				log.Error(common.NewError("failed to detect proxy protocol type").Base(err))
+				return
 			}
-		} else {
+			s.socksLock.RLock()
+			useSocks := buf[0] == 5 && s.nextSocks
 			s.socksLock.RUnlock()
-			log.Debug("http connection")
-			s.httpConn <- &freedom.Conn{
-				Conn: rewindConn,
+
+			if useSocks {
+				log.Debug("socks5 connection")
+				select {
+				case s.socksConn <- &freedom.Conn{Conn: rewindConn}:
+				case <-s.ctx.Done():
+					rewindConn.Close()
+				}
+			} else {
+				log.Debug("http connection")
+				select {
+				case s.httpConn <- &freedom.Conn{Conn: rewindConn}:
+				case <-s.ctx.Done():
+					rewindConn.Close()
+				}
 			}
-		}
+		}(conn)
 	}
 }
 
@@ -112,8 +123,9 @@ func NewServer(ctx context.Context, _ tunnel.Server) (*Server, error) {
 	}
 	udpListener, err := net.ListenPacket("udp", addr.String())
 	if err != nil {
+		tcpListener.Close()
 		cancel()
-		return nil, common.NewError("adapter failed to create tcp listener").Base(err)
+		return nil, common.NewError("adapter failed to create udp listener").Base(err)
 	}
 	server := &Server{
 		tcpListener: tcpListener,

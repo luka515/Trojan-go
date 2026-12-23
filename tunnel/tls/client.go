@@ -6,8 +6,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
-	"io/ioutil"
+	"os"
 	"strings"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 
@@ -21,16 +22,17 @@ import (
 
 // Client is a tls client
 type Client struct {
-	verify        bool
-	sni           string
-	ca            *x509.CertPool
-	cipher        []uint16
-	sessionTicket bool
-	reuseSession  bool
-	fingerprint   string
-	helloID       utls.ClientHelloID
-	keyLogger     io.WriteCloser
-	underlay      tunnel.Client
+	verify           bool
+	sni              string
+	ca               *x509.CertPool
+	cipher           []uint16
+	sessionTicket    bool
+	reuseSession     bool
+	fingerprint      string
+	helloID          utls.ClientHelloID
+	handshakeTimeout time.Duration
+	keyLogger        io.WriteCloser
+	underlay         tunnel.Client
 }
 
 func (c *Client) Close() error {
@@ -50,6 +52,10 @@ func (c *Client) DialConn(_ *tunnel.Address, overlay tunnel.Tunnel) (tunnel.Conn
 		return nil, common.NewError("tls failed to dial conn").Base(err)
 	}
 
+	if c.handshakeTimeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(c.handshakeTimeout))
+	}
+
 	if c.fingerprint != "" {
 		// utls fingerprint
 		tlsConn := utls.UClient(conn, &utls.Config{
@@ -59,14 +65,17 @@ func (c *Client) DialConn(_ *tunnel.Address, overlay tunnel.Tunnel) (tunnel.Conn
 			KeyLogWriter:       c.keyLogger,
 		}, c.helloID)
 		if err := tlsConn.Handshake(); err != nil {
+			conn.Close()
 			return nil, common.NewError("tls failed to handshake with remote server").Base(err)
 		}
+		_ = conn.SetDeadline(time.Time{})
 		return &transport.Conn{
 			Conn: tlsConn,
 		}, nil
 	}
 	// golang default tls library
 	tlsConn := tls.Client(conn, &tls.Config{
+		MinVersion:             tls.VersionTLS12,
 		InsecureSkipVerify:     !c.verify,
 		ServerName:             c.sni,
 		RootCAs:                c.ca,
@@ -76,11 +85,42 @@ func (c *Client) DialConn(_ *tunnel.Address, overlay tunnel.Tunnel) (tunnel.Conn
 	})
 	err = tlsConn.Handshake()
 	if err != nil {
+		conn.Close()
 		return nil, common.NewError("tls failed to handshake with remote server").Base(err)
 	}
+	_ = conn.SetDeadline(time.Time{})
 	return &transport.Conn{
 		Conn: tlsConn,
 	}, nil
+}
+
+func parseFingerprint(fp string) (utls.ClientHelloID, error) {
+	switch strings.ToLower(strings.TrimSpace(fp)) {
+	case "firefox":
+		return utls.HelloFirefox_Auto, nil
+	case "chrome":
+		return utls.HelloChrome_Auto, nil
+	case "ios":
+		return utls.HelloIOS_Auto, nil
+	case "safari":
+		return utls.HelloSafari_Auto, nil
+	case "edge":
+		return utls.HelloEdge_Auto, nil
+	case "android":
+		return utls.HelloAndroid_11_OkHttp, nil
+	case "360":
+		return utls.Hello360_Auto, nil
+	case "qq":
+		return utls.HelloQQ_Auto, nil
+	case "randomized", "random":
+		return utls.HelloRandomized, nil
+	case "randomizedalpn":
+		return utls.HelloRandomizedALPN, nil
+	case "randomizednoalpn":
+		return utls.HelloRandomizedNoALPN, nil
+	default:
+		return utls.ClientHelloID{}, common.NewError("invalid fingerprint " + fp)
+	}
 }
 
 // NewClient creates a tls client
@@ -89,15 +129,10 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 
 	helloID := utls.ClientHelloID{}
 	if cfg.TLS.Fingerprint != "" {
-		switch cfg.TLS.Fingerprint {
-		case "firefox":
-			helloID = utls.HelloFirefox_Auto
-		case "chrome":
-			helloID = utls.HelloChrome_Auto
-		case "ios":
-			helloID = utls.HelloIOS_Auto
-		default:
-			return nil, common.NewError("invalid fingerprint " + cfg.TLS.Fingerprint)
+		var err error
+		helloID, err = parseFingerprint(cfg.TLS.Fingerprint)
+		if err != nil {
+			return nil, err
 		}
 		log.Info("tls fingerprint", cfg.TLS.Fingerprint, "applied")
 	}
@@ -107,18 +142,24 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 		log.Warn("tls sni is unspecified")
 	}
 
+	handshakeTimeout := defaultTLSHandshakeTimeout
+	if cfg.TLS.HandshakeTimeout > 0 {
+		handshakeTimeout = time.Duration(cfg.TLS.HandshakeTimeout) * time.Second
+	}
+
 	client := &Client{
-		underlay:      underlay,
-		verify:        cfg.TLS.Verify,
-		sni:           cfg.TLS.SNI,
-		cipher:        fingerprint.ParseCipher(strings.Split(cfg.TLS.Cipher, ":")),
-		sessionTicket: cfg.TLS.ReuseSession,
-		fingerprint:   cfg.TLS.Fingerprint,
-		helloID:       helloID,
+		underlay:         underlay,
+		verify:           cfg.TLS.Verify,
+		sni:              cfg.TLS.SNI,
+		cipher:           fingerprint.ParseCipher(strings.Split(cfg.TLS.Cipher, ":")),
+		sessionTicket:    cfg.TLS.ReuseSession,
+		fingerprint:      cfg.TLS.Fingerprint,
+		helloID:          helloID,
+		handshakeTimeout: handshakeTimeout,
 	}
 
 	if cfg.TLS.CertPath != "" {
-		caCertByte, err := ioutil.ReadFile(cfg.TLS.CertPath)
+		caCertByte, err := os.ReadFile(cfg.TLS.CertPath)
 		if err != nil {
 			return nil, common.NewError("failed to load cert file").Base(err)
 		}

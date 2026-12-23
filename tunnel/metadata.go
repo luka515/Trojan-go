@@ -107,7 +107,9 @@ func NewAddressFromAddr(network string, addr string) (*Address, error) {
 		return nil, err
 	}
 	port, err := strconv.ParseInt(portStr, 10, 32)
-	common.Must(err)
+	if err != nil || port < 0 || port > 65535 {
+		return nil, common.NewError("invalid port: " + portStr).Base(err)
+	}
 	return NewAddressFromHostPort(network, host, int(port)), nil
 }
 
@@ -150,7 +152,7 @@ func (a *Address) ReadFrom(r io.Reader) error {
 		if err != nil {
 			return common.NewError("failed to read IPv4").Base(err)
 		}
-		a.IP = buf[0:4]
+		a.IP = append(net.IP(nil), buf[0:4]...)
 		a.Port = int(binary.BigEndian.Uint16(buf[4:6]))
 	case IPv6:
 		var buf [18]byte
@@ -158,20 +160,24 @@ func (a *Address) ReadFrom(r io.Reader) error {
 		if err != nil {
 			return common.NewError("failed to read IPv6").Base(err)
 		}
-		a.IP = buf[0:16]
+		a.IP = append(net.IP(nil), buf[0:16]...)
 		a.Port = int(binary.BigEndian.Uint16(buf[16:18]))
 	case DomainName:
 		_, err := io.ReadFull(r, byteBuf[:])
-		length := byteBuf[0]
 		if err != nil {
-			return common.NewError("failed to read domain name length")
+			return common.NewError("failed to read domain name length").Base(err)
+		}
+		// Convert uint8 length to int before adding 2 to prevent uint8 overflow panic
+		// when length is 254 or 255.
+		length := int(byteBuf[0])
+		if length == 0 {
+			return common.NewError("empty domain name")
 		}
 		buf := make([]byte, length+2)
 		_, err = io.ReadFull(r, buf)
 		if err != nil {
-			return common.NewError("failed to read domain name")
+			return common.NewError("failed to read domain name").Base(err)
 		}
-		// the fucking browser uses IP as a domain name sometimes
 		host := buf[0:length]
 		if ip := net.ParseIP(string(host)); ip != nil {
 			a.IP = ip
@@ -197,7 +203,12 @@ func (a *Address) WriteTo(w io.Writer) error {
 	}
 	switch a.AddressType {
 	case DomainName:
-		w.Write([]byte{byte(len(a.DomainName))})
+		if len(a.DomainName) > 255 {
+			return common.NewError("domain name exceeds 255 bytes")
+		}
+		if _, err = w.Write([]byte{byte(len(a.DomainName))}); err != nil {
+			return err
+		}
 		_, err = w.Write([]byte(a.DomainName))
 	case IPv4:
 		_, err = w.Write(a.IP.To4())

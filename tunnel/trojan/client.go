@@ -3,6 +3,8 @@ package trojan
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -29,16 +31,14 @@ const (
 )
 
 type OutboundConn struct {
-	// WARNING: do not change the order of these fields.
-	// 64-bit fields that use `sync/atomic` package functions
-	// must be 64-bit aligned on 32-bit systems.
-	// Reference: https://github.com/golang/go/issues/599
-	// Solution: https://github.com/golang/go/issues/11891#issuecomment-433623786
-	sent uint64
-	recv uint64
+	sent   atomic.Uint64
+	recv   atomic.Uint64
+	closed atomic.Bool
 
 	metadata          *tunnel.Metadata
 	user              statistic.User
+	padding           bool
+	flushTimer        *time.Timer
 	headerWrittenOnce sync.Once
 	net.Conn
 }
@@ -51,13 +51,32 @@ func (c *OutboundConn) WriteHeader(payload []byte) (bool, error) {
 	var err error
 	written := false
 	c.headerWrittenOnce.Do(func() {
+		if c.flushTimer != nil {
+			c.flushTimer.Stop()
+		}
 		hash := c.user.Hash()
-		buf := bytes.NewBuffer(make([]byte, 0, MaxPacketSize))
+		bufPtr := common.GetBuffer8K()
+		defer common.PutBuffer8K(bufPtr)
+
+		buf := bytes.NewBuffer((*bufPtr)[:0])
 		crlf := []byte{0x0d, 0x0a}
-		buf.Write([]byte(hash))
+		buf.WriteString(hash)
 		buf.Write(crlf)
 		c.metadata.WriteTo(buf)
 		buf.Write(crlf)
+
+		if c.padding {
+			var rnd [1]byte
+			_, _ = rand.Read(rnd[:])
+			padLen := 16 + int(rnd[0]) // 16..271 bytes random padding
+			var padLenBuf [2]byte
+			binary.BigEndian.PutUint16(padLenBuf[:], uint16(padLen))
+			buf.Write(padLenBuf[:])
+			pad := make([]byte, padLen)
+			_, _ = rand.Read(pad)
+			buf.Write(pad)
+		}
+
 		if payload != nil {
 			buf.Write(payload)
 		}
@@ -75,29 +94,42 @@ func (c *OutboundConn) Write(p []byte) (int, error) {
 		return 0, common.NewError("trojan failed to flush header with payload").Base(err)
 	}
 	if written {
+		if len(p) > 0 {
+			c.user.AddTraffic(len(p), 0)
+			c.sent.Add(uint64(len(p)))
+		}
 		return len(p), nil
 	}
 	n, err := c.Conn.Write(p)
-	c.user.AddTraffic(n, 0)
-	atomic.AddUint64(&c.sent, uint64(n))
+	if n > 0 {
+		c.user.AddTraffic(n, 0)
+		c.sent.Add(uint64(n))
+	}
 	return n, err
 }
 
 func (c *OutboundConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.user.AddTraffic(0, n)
-	atomic.AddUint64(&c.recv, uint64(n))
+	if n > 0 {
+		c.user.AddTraffic(0, n)
+		c.recv.Add(uint64(n))
+	}
 	return n, err
 }
 
 func (c *OutboundConn) Close() error {
-	log.Info("connection to", c.metadata, "closed", "sent:", common.HumanFriendlyTraffic(atomic.LoadUint64(&c.sent)), "recv:", common.HumanFriendlyTraffic(atomic.LoadUint64(&c.recv)))
+	c.closed.Store(true)
+	if c.flushTimer != nil {
+		c.flushTimer.Stop()
+	}
+	log.Info("connection to", c.metadata, "closed", "sent:", common.HumanFriendlyTraffic(c.sent.Load()), "recv:", common.HumanFriendlyTraffic(c.recv.Load()))
 	return c.Conn.Close()
 }
 
 type Client struct {
 	underlay tunnel.Client
 	user     statistic.User
+	padding  bool
 	ctx      context.Context
 	cancel   context.CancelFunc
 }
@@ -113,8 +145,9 @@ func (c *Client) DialConn(addr *tunnel.Address, overlay tunnel.Tunnel) (tunnel.C
 		return nil, err
 	}
 	newConn := &OutboundConn{
-		Conn: conn,
-		user: c.user,
+		Conn:    conn,
+		user:    c.user,
+		padding: c.padding,
 		metadata: &tunnel.Metadata{
 			Command: Connect,
 			Address: addr,
@@ -124,12 +157,13 @@ func (c *Client) DialConn(addr *tunnel.Address, overlay tunnel.Tunnel) (tunnel.C
 		newConn.metadata.Command = Mux
 	}
 
-	go func(newConn *OutboundConn) {
-		// if the trojan header is still buffered after 100 ms, the client may expect data from the server
-		// so we flush the trojan header
-		time.Sleep(time.Millisecond * 100)
-		newConn.WriteHeader(nil)
-	}(newConn)
+	// If the trojan header is still buffered after 100 ms, the client may expect
+	// server-first protocol data (e.g. SSH/SMTP), so flush the header once.
+	newConn.flushTimer = time.AfterFunc(100*time.Millisecond, func() {
+		if !newConn.closed.Load() {
+			_, _ = newConn.WriteHeader(nil)
+		}
+	})
 	return newConn, nil
 }
 
@@ -144,8 +178,9 @@ func (c *Client) DialPacket(tunnel.Tunnel) (tunnel.PacketConn, error) {
 	}
 	return &PacketConn{
 		Conn: &OutboundConn{
-			Conn: conn,
-			user: c.user,
+			Conn:    conn,
+			user:    c.user,
+			padding: c.padding,
 			metadata: &tunnel.Metadata{
 				Command: Associate,
 				Address: fakeAddr,
@@ -182,6 +217,7 @@ func NewClient(ctx context.Context, client tunnel.Client) (*Client, error) {
 		underlay: client,
 		ctx:      ctx,
 		user:     user,
+		padding:  cfg.Padding,
 		cancel:   cancel,
 	}, nil
 }

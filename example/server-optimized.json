@@ -1,0 +1,54 @@
+{
+    "run_type": "server",
+    "local_addr": "0.0.0.0",
+    "local_port": 443,
+    "remote_addr": "127.0.0.1",
+    "remote_port": 8080,
+    "password": [
+        "your_password"
+    ],
+    "auth_timeout": 15,
+    "fallback_proxy_protocol": false,
+    "padding": false,
+    "tcp": {
+        "no_delay": true,
+        "keep_alive": true,
+        "prefer_ipv4": false,
+        "block_private": true,
+        "dns_servers": [
+            "1.1.1.1:53",
+            "8.8.8.8:53"
+        ]
+    },
+    "fallback_server": {
+        "enabled": false,
+        "listen_addr": "127.0.0.1:8080",
+        "mode": "static",
+        "static_dir": "",
+        "reverse_proxy": "",
+        "server_header": "nginx/1.24.0"
+    },
+    "ssl": {
+        "cert": "your_cert.crt",
+        "key": "your_key.key",
+        "sni": "your-domain-name.com",
+        "handshake_timeout": 15,
+        "fallback_port": 8080,
+        "fallback_proxy_protocol": false,
+        "cert_check_rate": 3600,
+        "acme": {
+            "enabled": false,
+            "domains": [
+                "your-domain-name.com"
+            ],
+            "email": "admin@your-domain-name.com",
+            "cache_dir": "/var/lib/trojan-go/certs",
+            "http_addr": ""
+        }
+    },
+    "metrics": {
+        "enabled": true,
+        "addr": "127.0.0.1:9090",
+        "pprof": false
+    }
+}

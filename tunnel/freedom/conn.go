@@ -2,6 +2,7 @@ package freedom
 
 import (
 	"bytes"
+	"context"
 	"net"
 
 	"github.com/txthinking/socks5"
@@ -23,6 +24,10 @@ func (c *Conn) Metadata() *tunnel.Metadata {
 
 type PacketConn struct {
 	*net.UDPConn
+	resolver     *fallbackResolver
+	preferIPv4   bool
+	blockPrivate bool
+	ctx          context.Context
 }
 
 func (c *PacketConn) WriteWithMetadata(p []byte, m *tunnel.Metadata) (int, error) {
@@ -35,7 +40,9 @@ func (c *PacketConn) ReadWithMetadata(p []byte) (int, *tunnel.Metadata, error) {
 		return 0, nil, err
 	}
 	address, err := tunnel.NewAddressFromAddr("udp", addr.String())
-	common.Must(err)
+	if err != nil {
+		return 0, nil, err
+	}
 	metadata := &tunnel.Metadata{
 		Address: address,
 	}
@@ -44,15 +51,45 @@ func (c *PacketConn) ReadWithMetadata(p []byte) (int, *tunnel.Metadata, error) {
 
 func (c *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if udpAddr, ok := addr.(*net.UDPAddr); ok {
+		if c.blockPrivate && common.IsPrivateIP(udpAddr.IP) {
+			return 0, common.NewError("freedom blocked private udp address: " + udpAddr.String())
+		}
 		return c.WriteToUDP(p, udpAddr)
 	}
-	ip, err := addr.(*tunnel.Address).ResolveIP()
-	if err != nil {
-		return 0, err
+	tAddr := addr.(*tunnel.Address)
+	var ip net.IP
+	if tAddr.AddressType == tunnel.DomainName && c.resolver != nil {
+		ctx := c.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ips, err := c.resolver.ResolveIPs(ctx, tAddr.DomainName, c.preferIPv4)
+		if err != nil {
+			return 0, err
+		}
+		for _, candidate := range ips {
+			if c.blockPrivate && common.IsPrivateIP(candidate) {
+				continue
+			}
+			ip = candidate
+			break
+		}
+		if ip == nil {
+			return 0, common.NewError("freedom blocked private udp address: " + tAddr.String())
+		}
+	} else {
+		var err error
+		ip, err = tAddr.ResolveIP()
+		if err != nil {
+			return 0, err
+		}
+		if c.blockPrivate && common.IsPrivateIP(ip) {
+			return 0, common.NewError("freedom blocked private udp address: " + tAddr.String())
+		}
 	}
 	udpAddr := &net.UDPAddr{
 		IP:   ip,
-		Port: addr.(*tunnel.Address).Port,
+		Port: tAddr.Port,
 	}
 	return c.WriteToUDP(p, udpAddr)
 }
@@ -81,6 +118,9 @@ func (c *SocksPacketConn) ReadWithMetadata(payload []byte) (int, *tunnel.Metadat
 	n, from, err := c.PacketConn.ReadFrom(buf)
 	if err != nil {
 		return 0, nil, err
+	}
+	if n < 4 {
+		return 0, nil, common.NewError("socks5 udp packet too short")
 	}
 	log.Debug("recv udp packet from " + from.String())
 	addr := new(tunnel.Address)

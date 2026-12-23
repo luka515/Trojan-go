@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net"
 	"sync"
 	"time"
@@ -64,17 +63,17 @@ func (s *Server) Close() error {
 
 func (s *Server) handshake(conn net.Conn) (*Conn, error) {
 	version := [1]byte{}
-	if _, err := conn.Read(version[:]); err != nil {
+	if _, err := io.ReadFull(conn, version[:]); err != nil {
 		return nil, common.NewError("failed to read socks version").Base(err)
 	}
 	if version[0] != 5 {
 		return nil, common.NewError(fmt.Sprintf("invalid socks version %d", version[0]))
 	}
 	nmethods := [1]byte{}
-	if _, err := conn.Read(nmethods[:]); err != nil {
-		return nil, common.NewError("failed to read NMETHODS")
+	if _, err := io.ReadFull(conn, nmethods[:]); err != nil {
+		return nil, common.NewError("failed to read NMETHODS").Base(err)
 	}
-	if _, err := io.CopyN(ioutil.Discard, conn, int64(nmethods[0])); err != nil {
+	if _, err := io.CopyN(io.Discard, conn, int64(nmethods[0])); err != nil {
 		return nil, common.NewError("socks failed to read methods").Base(err)
 	}
 	if _, err := conn.Write([]byte{0x5, 0x0}); err != nil {
@@ -82,8 +81,8 @@ func (s *Server) handshake(conn net.Conn) (*Conn, error) {
 	}
 
 	buf := [3]byte{}
-	if _, err := conn.Read(buf[:]); err != nil {
-		return nil, common.NewError("failed to read command")
+	if _, err := io.ReadFull(conn, buf[:]); err != nil {
+		return nil, common.NewError("failed to read command").Base(err)
 	}
 
 	addr := new(tunnel.Address)
@@ -107,14 +106,23 @@ func (s *Server) connect(conn net.Conn) error {
 
 func (s *Server) associate(conn net.Conn, addr *tunnel.Address) error {
 	buf := bytes.NewBuffer([]byte{0x05, 0x00, 0x00})
-	common.Must(addr.WriteTo(buf))
+	if err := addr.WriteTo(buf); err != nil {
+		return err
+	}
 	_, err := conn.Write(buf.Bytes())
 	return err
 }
 
 func (s *Server) packetDispatchLoop() {
+	sessionTimeout := s.timeout
+	if sessionTimeout <= 0 {
+		sessionTimeout = 60 * time.Second
+	}
+	bufPtr := common.GetBuffer8K()
+	defer common.PutBuffer8K(bufPtr)
+	buf := *bufPtr
+
 	for {
-		buf := make([]byte, MaxPacketSize)
 		n, src, err := s.listenPacketConn.ReadFrom(buf)
 		if err != nil {
 			select {
@@ -124,6 +132,10 @@ func (s *Server) packetDispatchLoop() {
 			default:
 				continue
 			}
+		}
+		if n < 4 {
+			log.Warn("socks udp packet too short from", src)
+			continue
 		}
 		log.Debug("socks recv udp packet from", src)
 		s.mappingLock.RLock()
@@ -140,25 +152,45 @@ func (s *Server) packetDispatchLoop() {
 				src:        src,
 			}
 			go func(conn *PacketConn) {
-				defer conn.Close()
+				defer func() {
+					s.mappingLock.Lock()
+					if cur, ok := s.mapping[conn.src.String()]; ok && cur == conn {
+						delete(s.mapping, conn.src.String())
+					}
+					s.mappingLock.Unlock()
+					conn.Close()
+				}()
+				timer := time.NewTimer(sessionTimeout)
+				defer timer.Stop()
+				respBufPtr := common.GetBuffer8K()
+				defer common.PutBuffer8K(respBufPtr)
+
 				for {
 					select {
 					case info := <-conn.output:
-						buf := bytes.NewBuffer(make([]byte, 0, MaxPacketSize))
-						buf.Write([]byte{0, 0, 0}) // RSV, FRAG
-						common.Must(info.metadata.Address.WriteTo(buf))
-						buf.Write(info.payload)
-						_, err := s.listenPacketConn.WriteTo(buf.Bytes(), conn.src)
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						timer.Reset(sessionTimeout)
+
+						out := bytes.NewBuffer((*respBufPtr)[:0])
+						out.Write([]byte{0, 0, 0}) // RSV, FRAG
+						if err := info.metadata.Address.WriteTo(out); err != nil {
+							log.Error("socks failed to write udp metadata:", err)
+							continue
+						}
+						out.Write(info.payload)
+						_, err := s.listenPacketConn.WriteTo(out.Bytes(), conn.src)
 						if err != nil {
-							log.Error("socks failed to respond packet to", src)
+							log.Error("socks failed to respond packet to", conn.src)
 							return
 						}
-						log.Debug("socks respond udp packet to", src, "metadata", info.metadata)
-					case <-time.After(time.Second * 5):
+						log.Debug("socks respond udp packet to", conn.src, "metadata", info.metadata)
+					case <-timer.C:
 						log.Info("socks udp session timeout, closed")
-						s.mappingLock.Lock()
-						delete(s.mapping, src.String())
-						s.mappingLock.Unlock()
 						return
 					case <-conn.ctx.Done():
 						log.Info("socks udp session closed")
@@ -171,8 +203,13 @@ func (s *Server) packetDispatchLoop() {
 			s.mapping[src.String()] = conn
 			s.mappingLock.Unlock()
 
-			s.packetChan <- conn
-			log.Info("socks new udp session from", src)
+			select {
+			case s.packetChan <- conn:
+				log.Info("socks new udp session from", src)
+			case <-s.ctx.Done():
+				conn.Close()
+				return
+			}
 		}
 		r := bytes.NewBuffer(buf[3:n])
 		address := new(tunnel.Address)
@@ -180,14 +217,15 @@ func (s *Server) packetDispatchLoop() {
 			log.Error(common.NewError("socks failed to parse incoming packet").Base(err))
 			continue
 		}
-		payload := make([]byte, MaxPacketSize)
-		length, _ := r.Read(payload)
+		rem := r.Bytes()
+		payload := make([]byte, len(rem))
+		copy(payload, rem)
 		select {
 		case conn.input <- &packetInfo{
 			metadata: &tunnel.Metadata{
 				Address: address,
 			},
-			payload: payload[:length],
+			payload: payload,
 		}:
 		default:
 			log.Warn("socks udp queue full")
@@ -203,8 +241,11 @@ func (s *Server) acceptLoop() {
 			return
 		}
 		go func(conn net.Conn) {
+			_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 			newConn, err := s.handshake(conn)
+			_ = conn.SetDeadline(time.Time{})
 			if err != nil {
+				conn.Close()
 				log.Error(common.NewError("socks failed to handshake with client").Base(err))
 				return
 			}
@@ -216,7 +257,11 @@ func (s *Server) acceptLoop() {
 					newConn.Close()
 					return
 				}
-				s.connChan <- newConn
+				select {
+				case s.connChan <- newConn:
+				case <-s.ctx.Done():
+					newConn.Close()
+				}
 				return
 			case Associate:
 				defer newConn.Close()
@@ -226,7 +271,7 @@ func (s *Server) acceptLoop() {
 					return
 				}
 				buf := [16]byte{}
-				newConn.Read(buf[:])
+				_, _ = newConn.Read(buf[:])
 				log.Debug("socks udp session ends")
 			default:
 				log.Error(common.NewError(fmt.Sprintf("unknown socks command %d", newConn.metadata.Command)))
@@ -244,6 +289,10 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (tunnel.Server, erro
 		return nil, common.NewError("socks failed to listen packet from underlying server")
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	timeout := time.Duration(cfg.UDPTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
 	server := &Server{
 		underlay:         underlay,
 		ctx:              ctx,
@@ -252,7 +301,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (tunnel.Server, erro
 		packetChan:       make(chan tunnel.PacketConn, 32),
 		localHost:        cfg.LocalHost,
 		localPort:        cfg.LocalPort,
-		timeout:          time.Duration(cfg.UDPTimeout) * time.Second,
+		timeout:          timeout,
 		listenPacketConn: listenPacketConn,
 		mapping:          make(map[string]*PacketConn),
 	}

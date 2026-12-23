@@ -2,24 +2,52 @@ package redirector
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"reflect"
+	"time"
 
 	"github.com/p4gefau1t/trojan-go/common"
 	"github.com/p4gefau1t/trojan-go/log"
 )
 
+const defaultDialTimeout = 10 * time.Second
+
 type Dial func(net.Addr) (net.Conn, error)
 
 func defaultDial(addr net.Addr) (net.Conn, error) {
-	return net.Dial("tcp", addr.String())
+	return net.DialTimeout("tcp", addr.String(), defaultDialTimeout)
+}
+
+func writeProxyProtocolV1(dst io.Writer, inbound net.Conn) error {
+	if inbound == nil {
+		return nil
+	}
+	srcTCP, okSrc := inbound.RemoteAddr().(*net.TCPAddr)
+	dstTCP, okDst := inbound.LocalAddr().(*net.TCPAddr)
+	if !okSrc || !okDst || srcTCP == nil || dstTCP == nil {
+		_, err := io.WriteString(dst, "PROXY UNKNOWN\r\n")
+		return err
+	}
+	proto := "TCP6"
+	srcIP := srcTCP.IP
+	dstIP := dstTCP.IP
+	if src4 := srcIP.To4(); src4 != nil && dstIP.To4() != nil {
+		proto = "TCP4"
+		srcIP = src4
+		dstIP = dstIP.To4()
+	}
+	header := fmt.Sprintf("PROXY %s %s %s %d %d\r\n", proto, srcIP.String(), dstIP.String(), srcTCP.Port, dstTCP.Port)
+	_, err := io.WriteString(dst, header)
+	return err
 }
 
 type Redirection struct {
 	Dial
-	RedirectTo  net.Addr
-	InboundConn net.Conn
+	RedirectTo    net.Addr
+	InboundConn   net.Conn
+	ProxyProtocol bool
 }
 
 type Redirector struct {
@@ -28,10 +56,16 @@ type Redirector struct {
 }
 
 func (r *Redirector) Redirect(redirection *Redirection) {
+	if redirection == nil {
+		return
+	}
 	select {
 	case r.redirectionChan <- redirection:
 		log.Debug("redirect request")
 	case <-r.ctx.Done():
+		if redirection.InboundConn != nil && !reflect.ValueOf(redirection.InboundConn).IsNil() {
+			redirection.InboundConn.Close()
+		}
 		log.Debug("exiting")
 	}
 }
@@ -60,9 +94,17 @@ func (r *Redirector) worker() {
 					return
 				}
 				defer outboundConn.Close()
+
+				if redirection.ProxyProtocol {
+					if err := writeProxyProtocolV1(outboundConn, redirection.InboundConn); err != nil {
+						log.Error(common.NewError("failed to write proxy protocol header").Base(err))
+						return
+					}
+				}
+
 				errChan := make(chan error, 2)
 				copyConn := func(a, b net.Conn) {
-					_, err := io.Copy(a, b)
+					_, err := common.CopyBuffer(a, b)
 					errChan <- err
 				}
 				go copyConn(outboundConn, redirection.InboundConn)

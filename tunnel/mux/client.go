@@ -42,12 +42,14 @@ type Client struct {
 func (c *Client) Close() error {
 	c.cancel()
 	c.clientPoolLock.Lock()
-	defer c.clientPoolLock.Unlock()
 	for id, info := range c.clientPool {
 		info.client.Close()
+		info.underlayConn.Close()
+		delete(c.clientPool, id)
 		log.Debug("mux client", id, "closed")
 	}
-	return nil
+	c.clientPoolLock.Unlock()
+	return c.underlay.Close()
 }
 
 func (c *Client) cleanLoop() {
@@ -57,11 +59,17 @@ func (c *Client) cleanLoop() {
 		log.Warn("negative mux timeout")
 	} else {
 		checkDuration = c.timeout / 4
+		if checkDuration < time.Second {
+			checkDuration = time.Second
+		}
 	}
 	log.Debug("check duration:", checkDuration.Seconds(), "s")
+	ticker := time.NewTicker(checkDuration)
+	defer ticker.Stop()
+
 	for {
 		select {
-		case <-time.After(checkDuration):
+		case <-ticker.C:
 			c.clientPoolLock.Lock()
 			for id, info := range c.clientPool {
 				if info.client.IsClosed() {
@@ -114,8 +122,11 @@ func (c *Client) newMuxClient() (*smuxClientInfo, error) {
 	conn = newStickyConn(conn)
 
 	smuxConfig := smux.DefaultConfig()
-	// smuxConfig.KeepAliveDisabled = true
-	client, _ := smux.Client(conn, smuxConfig)
+	client, err := smux.Client(conn, smuxConfig)
+	if err != nil {
+		conn.Close()
+		return nil, common.NewError("mux failed to create smux client").Base(err)
+	}
 	info := &smuxClientInfo{
 		client:         client,
 		underlayConn:   conn,
@@ -146,6 +157,7 @@ func (c *Client) DialConn(*tunnel.Address, tunnel.Tunnel) (tunnel.Conn, error) {
 	defer c.clientPoolLock.Unlock()
 	for _, info := range c.clientPool {
 		if info.client.IsClosed() {
+			info.underlayConn.Close()
 			delete(c.clientPool, info.id)
 			log.Info(fmt.Sprintf("Mux client %x is closed", info.id))
 			continue

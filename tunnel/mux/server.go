@@ -31,33 +31,31 @@ func (s *Server) acceptConnWorker() {
 			continue
 		}
 		go func(conn tunnel.Conn) {
+			defer conn.Close()
 			smuxConfig := smux.DefaultConfig()
-			// smuxConfig.KeepAliveDisabled = true
 			smuxSession, err := smux.Server(conn, smuxConfig)
 			if err != nil {
 				log.Error(err)
 				return
 			}
-			go func(session *smux.Session, conn tunnel.Conn) {
-				defer session.Close()
-				defer conn.Close()
-				for {
-					stream, err := session.AcceptStream()
-					if err != nil {
-						log.Error(err)
-						return
-					}
-					select {
-					case s.connChan <- &Conn{
-						rwc:  stream,
-						Conn: conn,
-					}:
-					case <-s.ctx.Done():
-						log.Debug("exiting")
-						return
-					}
+			defer smuxSession.Close()
+			for {
+				stream, err := smuxSession.AcceptStream()
+				if err != nil {
+					log.Error(err)
+					return
 				}
-			}(smuxSession, conn)
+				select {
+				case s.connChan <- &Conn{
+					rwc:  stream,
+					Conn: conn,
+				}:
+				case <-s.ctx.Done():
+					stream.Close()
+					log.Debug("exiting")
+					return
+				}
+			}
 		}(conn)
 	}
 }

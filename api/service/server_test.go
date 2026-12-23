@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/credentials"
 
 	"github.com/p4gefau1t/trojan-go/common"
@@ -37,7 +38,7 @@ func TestServerAPI(t *testing.T) {
 	time.Sleep(time.Second * 3)
 	common.Must(auth.AddUser("hash1234"))
 	_, user := auth.AuthUser("hash1234")
-	conn, err := grpc.Dial(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithInsecure())
+	conn, err := grpc.Dial(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	common.Must(err)
 	server := NewTrojanServerServiceClient(conn)
 	stream1, err := server.ListUsers(ctx, &ListUsersRequest{})

@@ -6,6 +6,7 @@ import (
 	"github.com/p4gefau1t/trojan-go/config"
 	"github.com/p4gefau1t/trojan-go/proxy"
 	"github.com/p4gefau1t/trojan-go/proxy/client"
+	"github.com/p4gefau1t/trojan-go/redirector"
 	"github.com/p4gefau1t/trojan-go/tunnel/freedom"
 	"github.com/p4gefau1t/trojan-go/tunnel/mux"
 	"github.com/p4gefau1t/trojan-go/tunnel/router"
@@ -23,6 +24,14 @@ func init() {
 	proxy.RegisterProxyCreator(Name, func(ctx context.Context) (*proxy.Proxy, error) {
 		cfg := config.FromContext(ctx, Name).(*client.Config)
 		ctx, cancel := context.WithCancel(ctx)
+
+		// Start optional built-in fallback decoy server before initializing TLS/Trojan
+		// so startup fallback reachability checks succeed immediately.
+		if err := redirector.StartDecoyServer(ctx); err != nil {
+			cancel()
+			return nil, err
+		}
+
 		transportServer, err := transport.NewServer(ctx, nil)
 		if err != nil {
 			cancel()

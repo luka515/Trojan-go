@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
-	"io/ioutil"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/p4gefau1t/trojan-go/common"
 	"github.com/p4gefau1t/trojan-go/config"
@@ -27,28 +29,33 @@ import (
 	"github.com/p4gefau1t/trojan-go/tunnel/websocket"
 )
 
+const defaultTLSHandshakeTimeout = 15 * time.Second
+
 // Server is a tls server
 type Server struct {
-	fallbackAddress    *tunnel.Address
-	verifySNI          bool
-	sni                string
-	alpn               []string
-	PreferServerCipher bool
-	keyPair            []tls.Certificate
-	keyPairLock        sync.RWMutex
-	httpResp           []byte
-	cipherSuite        []uint16
-	sessionTicket      bool
-	curve              []tls.CurveID
-	keyLogger          io.WriteCloser
-	connChan           chan tunnel.Conn
-	wsChan             chan tunnel.Conn
-	redir              *redirector.Redirector
-	ctx                context.Context
-	cancel             context.CancelFunc
-	underlay           tunnel.Server
-	nextHTTP           int32
-	portOverrider      map[string]int
+	fallbackAddress       *tunnel.Address
+	fallbackProxyProtocol bool
+	handshakeTimeout      time.Duration
+	verifySNI             bool
+	sni                   string
+	alpn                  []string
+	PreferServerCipher    bool
+	keyPair               []tls.Certificate
+	keyPairLock           sync.RWMutex
+	acmeManager           *autocert.Manager
+	httpResp              []byte
+	cipherSuite           []uint16
+	sessionTicket         bool
+	curve                 []tls.CurveID
+	keyLogger             io.WriteCloser
+	connChan              chan tunnel.Conn
+	wsChan                chan tunnel.Conn
+	redir                 *redirector.Redirector
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	underlay              tunnel.Server
+	nextHTTP              atomic.Bool
+	portOverrider         map[string]int
 }
 
 func (s *Server) Close() error {
@@ -68,6 +75,33 @@ func isDomainNameMatched(pattern string, domainName string) bool {
 	return pattern == domainName
 }
 
+func (s *Server) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if s.acmeManager != nil {
+		return s.acmeManager.GetCertificate(hello)
+	}
+	s.keyPairLock.RLock()
+	defer s.keyPairLock.RUnlock()
+	if len(s.keyPair) == 0 {
+		return nil, common.NewError("no TLS certificate loaded")
+	}
+	sni := s.keyPair[0].Leaf.Subject.CommonName
+	dnsNames := s.keyPair[0].Leaf.DNSNames
+	if s.sni != "" {
+		sni = s.sni
+	}
+	matched := isDomainNameMatched(sni, hello.ServerName)
+	for _, name := range dnsNames {
+		if isDomainNameMatched(name, hello.ServerName) {
+			matched = true
+			break
+		}
+	}
+	if s.verifySNI && !matched {
+		return nil, common.NewError("sni mismatched: " + hello.ServerName + ", expected: " + s.sni)
+	}
+	return &s.keyPair[0], nil
+}
+
 func (s *Server) acceptLoop() {
 	for {
 		conn, err := s.underlay.AcceptConn(&Tunnel{})
@@ -81,31 +115,13 @@ func (s *Server) acceptLoop() {
 		}
 		go func(conn net.Conn) {
 			tlsConfig := &tls.Config{
+				MinVersion:               tls.VersionTLS12,
 				CipherSuites:             s.cipherSuite,
 				PreferServerCipherSuites: s.PreferServerCipher,
 				SessionTicketsDisabled:   !s.sessionTicket,
 				NextProtos:               s.alpn,
 				KeyLogWriter:             s.keyLogger,
-				GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-					s.keyPairLock.RLock()
-					defer s.keyPairLock.RUnlock()
-					sni := s.keyPair[0].Leaf.Subject.CommonName
-					dnsNames := s.keyPair[0].Leaf.DNSNames
-					if s.sni != "" {
-						sni = s.sni
-					}
-					matched := isDomainNameMatched(sni, hello.ServerName)
-					for _, name := range dnsNames {
-						if isDomainNameMatched(name, hello.ServerName) {
-							matched = true
-							break
-						}
-					}
-					if s.verifySNI && !matched {
-						return nil, common.NewError("sni mismatched: " + hello.ServerName + ", expected: " + s.sni)
-					}
-					return &s.keyPair[0], nil
-				},
+				GetCertificate:           s.getCertificate,
 			}
 
 			// ------------------------ WAR ZONE ----------------------------
@@ -113,11 +129,16 @@ func (s *Server) acceptLoop() {
 			handshakeRewindConn := common.NewRewindConn(conn)
 			handshakeRewindConn.SetBufferSize(2048)
 
+			if s.handshakeTimeout > 0 {
+				_ = conn.SetDeadline(time.Now().Add(s.handshakeTimeout))
+			}
+
 			tlsConn := tls.Server(handshakeRewindConn, tlsConfig)
 			err = tlsConn.Handshake()
 			handshakeRewindConn.StopBuffering()
 
 			if err != nil {
+				_ = conn.SetDeadline(time.Time{})
 				if strings.Contains(err.Error(), "first record does not look like a TLS handshake") {
 					// not a valid tls client hello
 					handshakeRewindConn.Rewind()
@@ -125,8 +146,9 @@ func (s *Server) acceptLoop() {
 					switch {
 					case s.fallbackAddress != nil:
 						s.redir.Redirect(&redirector.Redirection{
-							InboundConn: handshakeRewindConn,
-							RedirectTo:  s.fallbackAddress,
+							InboundConn:   handshakeRewindConn,
+							RedirectTo:    s.fallbackAddress,
+							ProxyProtocol: s.fallbackProxyProtocol,
 						})
 					case s.httpResp != nil:
 						handshakeRewindConn.Write(s.httpResp)
@@ -142,8 +164,14 @@ func (s *Server) acceptLoop() {
 				return
 			}
 
-			log.Info("tls connection from", conn.RemoteAddr())
 			state := tlsConn.ConnectionState()
+			if s.acmeManager != nil && state.NegotiatedProtocol == acme.ALPNProto {
+				log.Info("completed ACME TLS-ALPN-01 challenge from", conn.RemoteAddr())
+				_ = tlsConn.Close()
+				return
+			}
+
+			log.Info("tls connection from", conn.RemoteAddr())
 			log.Trace("tls handshake", tls.CipherSuiteName(state.CipherSuite), state.DidResume, state.NegotiatedProtocol)
 
 			// we use a real http header parser to mimic a real http server
@@ -151,27 +179,41 @@ func (s *Server) acceptLoop() {
 			rewindConn.SetBufferSize(1024)
 			r := bufio.NewReader(rewindConn)
 			httpReq, err := http.ReadRequest(r)
+			_ = conn.SetDeadline(time.Time{})
 			rewindConn.Rewind()
 			rewindConn.StopBuffering()
 			if err != nil {
 				// this is not a http request. pass it to trojan protocol layer for further inspection
-				s.connChan <- &transport.Conn{
+				select {
+				case s.connChan <- &transport.Conn{
 					Conn: rewindConn,
+				}:
+				case <-s.ctx.Done():
+					rewindConn.Close()
 				}
 			} else {
-				if atomic.LoadInt32(&s.nextHTTP) != 1 {
+				if !s.nextHTTP.Load() {
 					// there is no websocket layer waiting for connections, redirect it
 					log.Error("incoming http request, but no websocket server is listening")
-					s.redir.Redirect(&redirector.Redirection{
-						InboundConn: rewindConn,
-						RedirectTo:  s.fallbackAddress,
-					})
+					if s.fallbackAddress != nil {
+						s.redir.Redirect(&redirector.Redirection{
+							InboundConn:   rewindConn,
+							RedirectTo:    s.fallbackAddress,
+							ProxyProtocol: s.fallbackProxyProtocol,
+						})
+					} else {
+						rewindConn.Close()
+					}
 					return
 				}
 				// this is a http request, pass it to websocket protocol layer
 				log.Debug("http req: ", httpReq)
-				s.wsChan <- &transport.Conn{
+				select {
+				case s.wsChan <- &transport.Conn{
 					Conn: rewindConn,
+				}:
+				case <-s.ctx.Done():
+					rewindConn.Close()
 				}
 			}
 		}(conn)
@@ -180,7 +222,7 @@ func (s *Server) acceptLoop() {
 
 func (s *Server) AcceptConn(overlay tunnel.Tunnel) (tunnel.Conn, error) {
 	if _, ok := overlay.(*websocket.Tunnel); ok {
-		atomic.StoreInt32(&s.nextHTTP, 1)
+		s.nextHTTP.Store(true)
 		log.Debug("next proto http")
 		// websocket overlay
 		select {
@@ -203,42 +245,48 @@ func (s *Server) AcceptPacket(tunnel.Tunnel) (tunnel.PacketConn, error) {
 	panic("not supported")
 }
 
+func (s *Server) reloadKeyPair(keyPath, certPath, password string) error {
+	keyPair, err := loadKeyPair(keyPath, certPath, password)
+	if err != nil {
+		return err
+	}
+	s.keyPairLock.Lock()
+	s.keyPair = []tls.Certificate{*keyPair}
+	s.keyPairLock.Unlock()
+	return nil
+}
+
 func (s *Server) checkKeyPairLoop(checkRate time.Duration, keyPath string, certPath string, password string) {
-	var lastKeyBytes, lastCertBytes []byte
+	lastKeyBytes, _ := os.ReadFile(keyPath)
+	lastCertBytes, _ := os.ReadFile(certPath)
 	ticker := time.NewTicker(checkRate)
+	defer ticker.Stop()
 
 	for {
-		log.Debug("checking cert...")
-		keyBytes, err := ioutil.ReadFile(keyPath)
-		if err != nil {
-			log.Error(common.NewError("tls failed to check key").Base(err))
-			continue
-		}
-		certBytes, err := ioutil.ReadFile(certPath)
-		if err != nil {
-			log.Error(common.NewError("tls failed to check cert").Base(err))
-			continue
-		}
-		if !bytes.Equal(keyBytes, lastKeyBytes) || !bytes.Equal(lastCertBytes, certBytes) {
-			log.Info("new key pair detected")
-			keyPair, err := loadKeyPair(keyPath, certPath, password)
-			if err != nil {
-				log.Error(common.NewError("tls failed to load new key pair").Base(err))
-				continue
-			}
-			s.keyPairLock.Lock()
-			s.keyPair = []tls.Certificate{*keyPair}
-			s.keyPairLock.Unlock()
-			lastKeyBytes = keyBytes
-			lastCertBytes = certBytes
-		}
-
 		select {
 		case <-ticker.C:
-			continue
+			log.Debug("checking cert...")
+			keyBytes, err := os.ReadFile(keyPath)
+			if err != nil {
+				log.Error(common.NewError("tls failed to check key").Base(err))
+				continue
+			}
+			certBytes, err := os.ReadFile(certPath)
+			if err != nil {
+				log.Error(common.NewError("tls failed to check cert").Base(err))
+				continue
+			}
+			if !bytes.Equal(keyBytes, lastKeyBytes) || !bytes.Equal(lastCertBytes, certBytes) {
+				log.Info("new key pair detected")
+				if err := s.reloadKeyPair(keyPath, certPath, password); err != nil {
+					log.Error(common.NewError("tls failed to load new key pair").Base(err))
+					continue
+				}
+				lastKeyBytes = keyBytes
+				lastCertBytes = certBytes
+			}
 		case <-s.ctx.Done():
 			log.Debug("exiting")
-			ticker.Stop()
 			return
 		}
 	}
@@ -246,26 +294,29 @@ func (s *Server) checkKeyPairLoop(checkRate time.Duration, keyPath string, certP
 
 func loadKeyPair(keyPath string, certPath string, password string) (*tls.Certificate, error) {
 	if password != "" {
-		keyFile, err := ioutil.ReadFile(keyPath)
+		keyFile, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, common.NewError("failed to load key file").Base(err)
 		}
 		keyBlock, _ := pem.Decode(keyFile)
 		if keyBlock == nil {
-			return nil, common.NewError("failed to decode key file").Base(err)
+			return nil, common.NewError("failed to decode key file")
 		}
 		decryptedKey, err := x509.DecryptPEMBlock(keyBlock, []byte(password))
-		if err == nil {
+		if err != nil {
 			return nil, common.NewError("failed to decrypt key").Base(err)
 		}
+		decryptedPEM := pem.EncodeToMemory(&pem.Block{
+			Type:  keyBlock.Type,
+			Bytes: decryptedKey,
+		})
 
-		certFile, err := ioutil.ReadFile(certPath)
-		certBlock, _ := pem.Decode(certFile)
-		if certBlock == nil {
-			return nil, common.NewError("failed to decode cert file").Base(err)
+		certFile, err := os.ReadFile(certPath)
+		if err != nil {
+			return nil, common.NewError("failed to load cert file").Base(err)
 		}
 
-		keyPair, err := tls.X509KeyPair(certBlock.Bytes, decryptedKey)
+		keyPair, err := tls.X509KeyPair(certFile, decryptedPEM)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +350,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 			log.Warn("empty tls fallback address")
 		}
 		fallbackAddress = tunnel.NewAddressFromHostPort("tcp", cfg.TLS.FallbackHost, cfg.TLS.FallbackPort)
-		fallbackConn, err := net.Dial("tcp", fallbackAddress.String())
+		fallbackConn, err := net.DialTimeout("tcp", fallbackAddress.String(), 5*time.Second)
 		if err != nil {
 			return nil, common.NewError("invalid fallback address").Base(err)
 		}
@@ -307,7 +358,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 	} else {
 		log.Warn("empty tls fallback port")
 		if cfg.TLS.HTTPResponseFileName != "" {
-			httpRespBody, err := ioutil.ReadFile(cfg.TLS.HTTPResponseFileName)
+			httpRespBody, err := os.ReadFile(cfg.TLS.HTTPResponseFileName)
 			if err != nil {
 				return nil, common.NewError("invalid response file").Base(err)
 			}
@@ -317,9 +368,38 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 		}
 	}
 
-	keyPair, err := loadKeyPair(cfg.TLS.KeyPath, cfg.TLS.CertPath, cfg.TLS.KeyPassword)
-	if err != nil {
-		return nil, common.NewError("tls failed to load key pair")
+	ctx, cancel := context.WithCancel(ctx)
+
+	var (
+		keyPairs    []tls.Certificate
+		acmeManager *autocert.Manager
+	)
+	alpn := append([]string(nil), cfg.TLS.ALPN...)
+
+	if cfg.TLS.ACME.Enabled {
+		var err error
+		acmeManager, err = setupACME(ctx, cfg.TLS.ACME, cfg.TLS.SNI)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		hasACMEProto := false
+		for _, p := range alpn {
+			if p == acme.ALPNProto {
+				hasACMEProto = true
+				break
+			}
+		}
+		if !hasACMEProto {
+			alpn = append(alpn, acme.ALPNProto)
+		}
+	} else {
+		keyPair, err := loadKeyPair(cfg.TLS.KeyPath, cfg.TLS.CertPath, cfg.TLS.KeyPassword)
+		if err != nil {
+			cancel()
+			return nil, common.NewError("tls failed to load key pair").Base(err)
+		}
+		keyPairs = []tls.Certificate{*keyPair}
 	}
 
 	var keyLogger io.WriteCloser
@@ -327,6 +407,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 		log.Warn("tls key logging activated. USE OF KEY LOGGING COMPROMISES SECURITY. IT SHOULD ONLY BE USED FOR DEBUGGING.")
 		file, err := os.OpenFile(cfg.TLS.KeyLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
+			cancel()
 			return nil, common.NewError("failed to open key log file").Base(err)
 		}
 		keyLogger = file
@@ -337,34 +418,44 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 		cipherSuite = fingerprint.ParseCipher(strings.Split(cfg.TLS.Cipher, ":"))
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	handshakeTimeout := defaultTLSHandshakeTimeout
+	if cfg.TLS.HandshakeTimeout > 0 {
+		handshakeTimeout = time.Duration(cfg.TLS.HandshakeTimeout) * time.Second
+	}
+
 	server := &Server{
-		underlay:           underlay,
-		fallbackAddress:    fallbackAddress,
-		httpResp:           httpResp,
-		verifySNI:          cfg.TLS.VerifyHostName,
-		sni:                cfg.TLS.SNI,
-		alpn:               cfg.TLS.ALPN,
-		PreferServerCipher: cfg.TLS.PreferServerCipher,
-		sessionTicket:      cfg.TLS.ReuseSession,
-		connChan:           make(chan tunnel.Conn, 32),
-		wsChan:             make(chan tunnel.Conn, 32),
-		redir:              redirector.NewRedirector(ctx),
-		keyPair:            []tls.Certificate{*keyPair},
-		keyLogger:          keyLogger,
-		cipherSuite:        cipherSuite,
-		ctx:                ctx,
-		cancel:             cancel,
+		underlay:              underlay,
+		fallbackAddress:       fallbackAddress,
+		fallbackProxyProtocol: cfg.TLS.FallbackProxyProtocol,
+		handshakeTimeout:      handshakeTimeout,
+		httpResp:              httpResp,
+		verifySNI:             cfg.TLS.VerifyHostName,
+		sni:                   cfg.TLS.SNI,
+		alpn:                  alpn,
+		PreferServerCipher:    cfg.TLS.PreferServerCipher,
+		sessionTicket:         cfg.TLS.ReuseSession,
+		connChan:              make(chan tunnel.Conn, 32),
+		wsChan:                make(chan tunnel.Conn, 32),
+		redir:                 redirector.NewRedirector(ctx),
+		keyPair:               keyPairs,
+		acmeManager:           acmeManager,
+		keyLogger:             keyLogger,
+		cipherSuite:           cipherSuite,
+		ctx:                   ctx,
+		cancel:                cancel,
 	}
 
 	go server.acceptLoop()
-	if cfg.TLS.CertCheckRate > 0 {
-		go server.checkKeyPairLoop(
-			time.Second*time.Duration(cfg.TLS.CertCheckRate),
-			cfg.TLS.KeyPath,
-			cfg.TLS.CertPath,
-			cfg.TLS.KeyPassword,
-		)
+	if acmeManager == nil && cfg.TLS.KeyPath != "" && cfg.TLS.CertPath != "" {
+		go server.watchReloadSignal(cfg.TLS.KeyPath, cfg.TLS.CertPath, cfg.TLS.KeyPassword)
+		if cfg.TLS.CertCheckRate > 0 {
+			go server.checkKeyPairLoop(
+				time.Second*time.Duration(cfg.TLS.CertCheckRate),
+				cfg.TLS.KeyPath,
+				cfg.TLS.CertPath,
+				cfg.TLS.KeyPassword,
+			)
+		}
 	}
 
 	log.Debug("tls server created")

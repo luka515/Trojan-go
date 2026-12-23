@@ -27,10 +27,12 @@ func (c *Client) DialConn(*tunnel.Address, tunnel.Tunnel) (tunnel.Conn, error) {
 	origin := "https://" + c.hostname
 	wsConfig, err := websocket.NewConfig(url, origin)
 	if err != nil {
+		conn.Close()
 		return nil, common.NewError("invalid websocket config").Base(err)
 	}
 	wsConn, err := websocket.NewClient(wsConfig, conn)
 	if err != nil {
+		conn.Close()
 		return nil, common.NewError("websocket failed to handshake with server").Base(err)
 	}
 	return &OutboundConn{
@@ -50,7 +52,7 @@ func (c *Client) Close() error {
 func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 	cfg := config.FromContext(ctx, Name).(*Config)
 	if !strings.HasPrefix(cfg.Websocket.Path, "/") {
-		return nil, common.NewError("websocket path must start with \"/\"")
+		return nil, common.NewError("websocket path must start with /")
 	}
 	if cfg.Websocket.Host == "" {
 		cfg.Websocket.Host = cfg.RemoteHost

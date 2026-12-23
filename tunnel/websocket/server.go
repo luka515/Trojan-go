@@ -52,7 +52,7 @@ func (s *Server) Close() error {
 func (s *Server) AcceptConn(tunnel.Tunnel) (tunnel.Conn, error) {
 	conn, err := s.underlay.AcceptConn(&Tunnel{})
 	if err != nil {
-		return nil, common.NewError("websocket failed to accept connection from underlying server")
+		return nil, common.NewError("websocket failed to accept connection from underlying server").Base(err)
 	}
 	if !s.enabled {
 		s.redir.Redirect(&redirector.Redirection{
@@ -87,25 +87,28 @@ func (s *Server) AcceptConn(tunnel.Tunnel) (tunnel.Conn, error) {
 		return nil, common.NewError("not a valid websocket handshake request: " + conn.RemoteAddr().String()).Base(err)
 	}
 
-	handshake := make(chan struct{})
+	handshake := make(chan *websocket.Conn, 1)
 
 	url := "wss://" + s.hostname + s.path
 	origin := "https://" + s.hostname
 	wsConfig, err := websocket.NewConfig(url, origin)
 	if err != nil {
+		conn.Close()
 		return nil, common.NewError("failed to create websocket config").Base(err)
 	}
-	var wsConn *websocket.Conn
 	ctx, cancel := context.WithCancel(s.ctx)
 
 	wsServer := websocket.Server{
 		Config: *wsConfig,
-		Handler: func(conn *websocket.Conn) {
-			wsConn = conn                              // store the websocket after handshaking
+		Handler: func(wsConn *websocket.Conn) {
 			wsConn.PayloadType = websocket.BinaryFrame // treat it as a binary websocket
 
 			log.Debug("websocket obtained")
-			handshake <- struct{}{}
+			select {
+			case handshake <- wsConn:
+			case <-ctx.Done():
+				return
+			}
 			// this function SHOULD NOT return unless the connection is ended
 			// or the websocket will be closed by ServeHTTP method
 			<-ctx.Done()
@@ -123,13 +126,19 @@ func (s *Server) AcceptConn(tunnel.Tunnel) (tunnel.Conn, error) {
 	}
 	go wsServer.ServeHTTP(respWriter, req)
 
+	timer := time.NewTimer(s.timeout)
+	defer timer.Stop()
+
+	var wsConn *websocket.Conn
 	select {
-	case <-handshake:
-	case <-time.After(s.timeout):
+	case wsConn = <-handshake:
+	case <-timer.C:
+	case <-s.ctx.Done():
 	}
 
 	if wsConn == nil {
 		cancel()
+		conn.Close()
 		return nil, common.NewError("websocket failed to handshake")
 	}
 
@@ -151,7 +160,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 	cfg := config.FromContext(ctx, Name).(*Config)
 	if cfg.Websocket.Enabled {
 		if !strings.HasPrefix(cfg.Websocket.Path, "/") {
-			return nil, common.NewError("websocket path must start with \"/\"")
+			return nil, common.NewError("websocket path must start with /")
 		}
 	}
 	if cfg.RemoteHost == "" {
