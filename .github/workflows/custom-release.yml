@@ -1,0 +1,50 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（例如 v1.0.0）'
+        required: true
+        default: 'v1.0.0'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build multi-platform binaries
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -tags "full" -trimpath -ldflags="$LDFLAGS" -o dist/trojan-go .
+          tar -czf dist/trojan-go-linux-amd64.tar.gz -C dist trojan-go && rm dist/trojan-go
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -tags "full" -trimpath -ldflags="$LDFLAGS" -o dist/trojan-go .
+          tar -czf dist/trojan-go-linux-arm64.tar.gz -C dist trojan-go && rm dist/trojan-go
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -tags "full" -trimpath -ldflags="$LDFLAGS" -o dist/trojan-go .
+          tar -czf dist/trojan-go-darwin-arm64.tar.gz -C dist trojan-go && rm dist/trojan-go
+
+          cd dist && sha256sum *.tar.gz > checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version || github.ref_name }}
+          name: Trojan-Go Optimized ${{ inputs.version || github.ref_name }}
+          files: dist/*
