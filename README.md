@@ -10,18 +10,54 @@
 
 ---
 
+## 一键部署（Linux 服务端，推荐）
+
+借助 `v1.1.0` 内置的 **ACME 自动证书（443 端口 TLS-ALPN-01）** 与 **内置 `h2c + http/1.1` 伪装回落站**，无需额外部署 Nginx、`acme.sh` 或 `jq`，只需准备一个已解析到服务器 IP 的域名即可一键拉起。
+
+### 1. 交互式一键安装
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)
+```
+
+脚本会自动识别 `amd64` / `arm64` 架构、下载最新 Release 并校验 SHA-256、引导输入域名并生成 24 位强随机密码、配置 `systemd` 开机自启，最后直接输出通用 `trojan://` 分享链接与 Mihomo 配置片段。
+
+### 2. 无交互环境变量安装（适合脚本/批量部署）
+
+```bash
+DOMAIN=your-domain-name.com EMAIL=admin@your-domain-name.com \
+  bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)
+```
+
+*(支持自定义环境变量：`DOMAIN`、`EMAIL`、`PASSWORD`、`PORT`、`CERT_PATH`、`KEY_PATH`、`VERSION`)*
+
+### 3. 日常运维快捷命令
+
+```bash
+# 无损升级二进制到最新版本（保留现有密码与配置）
+bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh) upgrade
+
+# 随时重新打印客户端分享链接与 Mihomo 配置
+bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh) link
+
+# 停止服务并彻底卸载
+bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh) uninstall
+```
+
+---
+
 ## 版本更新历史
 
 > 按版本号倒序记录历次发布的核心改进，后续版本持续追加。
 
-### v1.1.0 — 抗主动探测深化、双栈回落与 Go 1.27 升级
+### v1.1.0 — 抗主动探测深化、双栈回落、一键部署与 Go 1.27 升级
 
 - **工具链与现代 TLS 默认参数**：升级至 **Go 1.27.5**（标准库默认支持 `X25519MLKEM768` 后量子混合密钥交换）；服务端默认启用 TLS Session Ticket（`ssl.reuse_session: true`）与双栈 `ALPN: ["h2", "http/1.1"]`（启用 WebSocket 时自动收敛为 `http/1.1`）。
 - **严格 SNI 证书守卫**：修复空 `CommonName`（纯 SAN）证书在收到无 SNI 握手时触发空字符串相等而泄露真实证书的问题；增加域名大小写与末尾点号归一化比对，直接拦截全网 IP 无 SNI 扫段及错域名探测。
 - **首包流式快筛与恒定时间鉴权**：纯 Trojan 模式跳过多余的 TLS 层 HTTP 预读，逐字节校验前 58 字节（56 位小写十六进制 SHA224 + `CRLF`），遇到短 HTTP 探测包或 `HTTP/2` 前言（`PRI *`）立即毫秒级无损回落；内存密码校验改用 `subtle.ConstantTimeCompare`。
 - **内置伪装站 `h2c` 双栈与 Nginx 拟态**：内置 `fallback_server` 基于 Go 标准库 `http.Protocols` 原生支持 **HTTP/1.1 + 明文 HTTP/2（`h2c`）** 回落；使用 Nginx 风格 HTML `403 / 404 / 405 / 502` 错误页替换 Go 默认 19 字节纯文本 `404`，并补齐读写与请求头大小限制。
 - **前 16KiB 下行随机记录切分与半关闭**：服务端对每条新隧道连接的前 16KiB 下行窗口内大于 1KiB 的突发数据（如内层 TLS 握手证书链）按 `256–960` 字节随机切分写入，超出 16KiB 自动恢复 32KiB 缓冲池直通；支持透明流 `CloseWrite()` 半关闭排空，入站 TCP 默认启用 `TCP_NODELAY` 与 `KeepAlive`。
-- **开箱体验与 CI 质量**：新增 `-print-link`（可选 `-public-host`）一键输出标准 `trojan://` 分享链接与 Mihomo 配置片段；测试证书改为运行时动态生成并修复上游单元测试竞态，精简为 `Test` 与 `Build and Release` 双工作流并在构建时注入版本号与 Commit ID。
+- **开箱一键部署与 CI 质量**：新增零依赖一键管理脚本 `install.sh` 与 `-print-link`（可选 `-public-host`）命令行分享链接导出；测试证书改为运行时动态生成并修复上游单元测试竞态，精简为 `Test` 与 `Build and Release` 双工作流并在构建时注入版本号与 Commit ID。
 
 ### v1.0.0 — 安全漏洞修复、高并发调优与全服务器通用化
 
@@ -44,9 +80,11 @@
 
 ---
 
-## 快速部署（Linux 服务端）
+## 手动部署与进阶配置（可选）
 
-### 1. 下载对应架构预编译包并校验
+如果服务器上已有外置 Nginx / Caddy 或希望自行管理证书与配置，可按以下步骤手动部署：
+
+### 1. 下载预编译包并校验
 
 ```bash
 cd /tmp
@@ -62,77 +100,13 @@ rm -f /tmp/trojan-go "/tmp/trojan-go-linux-${ARCH}.tar.gz" /tmp/checksums.txt
 trojan-go -version
 ```
 
-### 2. 准备配置文件（`/etc/trojan-go/config.json`）
+### 2. 配置说明与注意事项
 
-以下为**单二进制零依赖推荐配置**（开启内置 `h2c + http/1.1` 伪装回落站与防 SSRF 拦截；完整可选字段如 `acme`、`fallback_proxy_protocol`、`metrics` 等见 [`example/server-optimized.json`](./example/server-optimized.json)）：
+完整服务端配置模板见 [`example/server-optimized.json`](./example/server-optimized.json)，`systemd` 模板见 [`example/trojan-go.service`](./example/trojan-go.service)。
 
-```json
-{
-  "run_type": "server",
-  "local_addr": "0.0.0.0",
-  "local_port": 443,
-  "remote_addr": "127.0.0.1",
-  "remote_port": 8080,
-  "password": [
-    "请替换为你的高强度随机密码"
-  ],
-  "auth_timeout": 15,
-  "tcp": {
-    "no_delay": true,
-    "keep_alive": true,
-    "block_private": true,
-    "dns_servers": [
-      "1.1.1.1:53",
-      "8.8.8.8:53"
-    ]
-  },
-  "fallback_server": {
-    "enabled": true,
-    "listen_addr": "127.0.0.1:8080",
-    "mode": "static",
-    "static_dir": "",
-    "server_header": "nginx/1.24.0"
-  },
-  "ssl": {
-    "cert": "/etc/trojan-go/fullchain.cer",
-    "key": "/etc/trojan-go/private.key",
-    "sni": "your-domain-name.com",
-    "alpn": [
-      "h2",
-      "http/1.1"
-    ],
-    "reuse_session": true,
-    "handshake_timeout": 15,
-    "fallback_port": 8080
-  },
-  "metrics": {
-    "enabled": false,
-    "addr": "127.0.0.1:9090"
-  }
-}
-```
-
-> **部署提示**：
-> - **接外置 Nginx / Caddy**：若后端回落端口仅开启普通 HTTP/1.1（未开启明文 `h2c`），请将 `ssl.alpn` 设为 `["http/1.1"]`；若后端开启了 PROXY Protocol，可启用 `fallback_proxy_protocol: true` 透传真实客户端 IP。
-> - **免手动管理证书**：可将 `ssl.acme.enabled` 设为 `true` 并填写 `domains` 与 `email`，程序会在 443 端口通过 TLS-ALPN-01 自动签发并续签证书；若使用外部 `acme.sh` / `certbot`，续签后执行 `kill -HUP $(pidof trojan-go)` 即可无中断热重载证书。
-
-### 3. 配置 `systemd` 后台运行
-
-将 [`example/trojan-go.service`](./example/trojan-go.service) 复制到 `/etc/systemd/system/trojan-go.service` 后启动：
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now trojan-go
-sudo systemctl status trojan-go --no-pager
-```
-
-### 4. 一键生成客户端分享链接
-
-```bash
-trojan-go -config /etc/trojan-go/config.json -print-link
-```
-
-若实际连接的公网域名/IP 与 `ssl.sni` 不同，可追加 `-public-host 你的公网地址`。客户端建议配合开启浏览器 TLS 指纹（如 `client-fingerprint: chrome`）。
+- **接外置 Nginx / Caddy**：若后端回落端口仅开启普通 HTTP/1.1（未开启明文 `h2c`），请将 `ssl.alpn` 设为 `["http/1.1"]`；若后端开启了 PROXY Protocol，可启用 `fallback_proxy_protocol: true` 透传真实来访 IP。
+- **证书热重载**：使用外部 `acme.sh` / `certbot` 续签证书后，执行 `kill -HUP $(pidof trojan-go)` 即可无中断重载证书。
+- **生成客户端链接**：运行 `trojan-go -config /etc/trojan-go/config.json -print-link`（可选附加 `-public-host 你的公网地址`）。客户端建议同步启用浏览器 TLS 指纹（如 `client-fingerprint: chrome`）。
 
 ---
 
