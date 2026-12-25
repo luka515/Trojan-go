@@ -206,7 +206,7 @@ func (s *Server) acceptLoop() {
 			}
 
 			tlsConn := tls.Server(handshakeRewindConn, tlsConfig)
-			err = tlsConn.Handshake()
+			err := tlsConn.Handshake()
 			handshakeRewindConn.StopBuffering()
 			_ = conn.SetDeadline(time.Time{})
 
