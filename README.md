@@ -1,4 +1,8 @@
-# Trojan-Go（安全加固维护版）
+<div align="center">
+  <img src="./assets/logo.jpg" width="160" alt="Trojan-Go" />
+  <h1>Trojan-Go（安全加固维护版）</h1>
+  <p>坚守标准 Trojan 线缆协议 · 通用客户端零改动直连 · Go 1.27.5 深度加固</p>
+</div>
 
 基于 [`p4gefau1t/trojan-go`](https://github.com/p4gefau1t/trojan-go) 持续维护与深度加固的现代 Go 语言分支。
 
