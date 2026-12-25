@@ -9,7 +9,13 @@ type Config struct {
 	LocalPort       int                   `json:"local_port" yaml:"local-port"`
 	RemoteHost      string                `json:"remote_addr" yaml:"remote-addr"`
 	RemotePort      int                   `json:"remote_port" yaml:"remote-port"`
+	TCP             TCPConfig             `json:"tcp" yaml:"tcp"`
 	TransportPlugin TransportPluginConfig `json:"transport_plugin" yaml:"transport-plugin"`
+}
+
+type TCPConfig struct {
+	KeepAlive bool `json:"keep_alive" yaml:"keep-alive"`
+	NoDelay   bool `json:"no_delay" yaml:"no-delay"`
 }
 
 type TransportPluginConfig struct {
@@ -23,6 +29,11 @@ type TransportPluginConfig struct {
 
 func init() {
 	config.RegisterConfigCreator(Name, func() interface{} {
-		return new(Config)
+		return &Config{
+			TCP: TCPConfig{
+				NoDelay:   true,
+				KeepAlive: true,
+			},
+		}
 	})
 }

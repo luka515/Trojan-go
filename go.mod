@@ -1,6 +1,6 @@
 module github.com/p4gefau1t/trojan-go
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/go-sql-driver/mysql v1.8.1

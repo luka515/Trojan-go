@@ -65,3 +65,7 @@ func (c *PacketConn) ReadWithMetadata(p []byte) (int, *tunnel.Metadata, error) {
 		return 0, nil, common.NewError("socks packet conn closed")
 	}
 }
+
+func (c *Conn) UnwrapConn() net.Conn {
+	return c.Conn
+}

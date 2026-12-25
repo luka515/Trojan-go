@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/p4gefau1t/trojan-go/common"
 	"github.com/p4gefau1t/trojan-go/config"
@@ -108,4 +109,49 @@ func TestTrojan(t *testing.T) {
 	c.Close()
 	s.Close()
 	cancel()
+}
+
+func TestFastFallbackOnShortProbe(t *testing.T) {
+	port := common.PickPort("tcp", "127.0.0.1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ctx = config.WithConfig(ctx, transport.Name, &transport.Config{
+		LocalHost: "127.0.0.1",
+		LocalPort: port,
+	})
+	tcpServer, err := transport.NewServer(ctx, nil)
+	common.Must(err)
+	defer tcpServer.Close()
+
+	ctx = config.WithConfig(ctx, memory.Name, &memory.Config{Passwords: []string{"password"}})
+	serverCtx := config.WithConfig(ctx, Name, &Config{
+		LocalHost:   "127.0.0.1",
+		LocalPort:   port,
+		RemoteHost:  "127.0.0.1",
+		RemotePort:  util.EchoPort,
+		AuthTimeout: 5,
+	})
+	s, err := NewServer(serverCtx, tcpServer)
+	common.Must(err)
+	defer s.Close()
+
+	probe := []byte("GET / HTTP/1.0\r\n")
+	start := time.Now()
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	common.Must(err)
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+
+	common.Must2(conn.Write(probe))
+	echoed := make([]byte, len(probe))
+	common.Must2(io.ReadFull(conn, echoed))
+	elapsed := time.Since(start)
+
+	if !bytes.Equal(probe, echoed) {
+		t.Fatalf("expected short probe to be rewound intact, got %q", string(echoed))
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("expected sub-500ms fast fallback instead of waiting for AuthTimeout, took %v", elapsed)
+	}
 }

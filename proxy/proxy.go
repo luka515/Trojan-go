@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/p4gefau1t/trojan-go/common"
 	"github.com/p4gefau1t/trojan-go/config"
@@ -16,7 +17,8 @@ import (
 const Name = "PROXY"
 
 const (
-	MaxPacketSize = 1024 * 8
+	MaxPacketSize         = 1024 * 8
+	halfCloseLingerWindow = 5 * time.Second
 )
 
 // Proxy relay connections and packets
@@ -25,6 +27,7 @@ type Proxy struct {
 	sink       tunnel.Client
 	ctx        context.Context
 	cancel     context.CancelFunc
+	isServer   bool
 	metrics    *RuntimeMetrics
 	metricsCfg MetricsConfig
 }
@@ -44,6 +47,12 @@ func (p *Proxy) Close() error {
 		source.Close()
 	}
 	return nil
+}
+
+type relayResult struct {
+	err        error
+	halfClosed bool
+	dst        net.Conn
 }
 
 func (p *Proxy) relayConnLoop() {
@@ -74,22 +83,57 @@ func (p *Proxy) relayConnLoop() {
 						return
 					}
 					defer outbound.Close()
-					errChan := make(chan error, 2)
-					copyConn := func(a, b net.Conn) {
-						_, err := common.CopyBuffer(a, b)
-						errChan <- err
+
+					resChan := make(chan relayResult, 2)
+					copyStream := func(dst, src net.Conn, shapeQuota int) {
+						var cErr error
+						if shapeQuota > 0 {
+							_, cErr = common.CopyBufferShaped(dst, src, shapeQuota)
+						} else {
+							_, cErr = common.CopyBuffer(dst, src)
+						}
+						halfClosed := false
+						if cErr == nil {
+							halfClosed = common.TryCloseWrite(dst)
+						}
+						resChan <- relayResult{
+							err:        cErr,
+							halfClosed: halfClosed,
+							dst:        dst,
+						}
 					}
-					go copyConn(inbound, outbound)
-					go copyConn(outbound, inbound)
+
+					downQuota := 0
+					if p.isServer {
+						downQuota = common.EarlyShapeQuota
+					}
+					go copyStream(inbound, outbound, downQuota)
+					go copyStream(outbound, inbound, 0)
+
 					select {
-					case err = <-errChan:
-						if err != nil {
-							log.Error(err)
+					case first := <-resChan:
+						if first.err != nil {
+							log.Debug(first.err)
+						} else if first.halfClosed {
+							_ = first.dst.SetReadDeadline(time.Now().Add(halfCloseLingerWindow))
+							select {
+							case second := <-resChan:
+								if second.err != nil {
+									log.Debug(second.err)
+								}
+								log.Debug("conn relay ends cleanly")
+								return
+							case <-p.ctx.Done():
+								log.Debug("shutting down conn relay")
+							}
 						}
 					case <-p.ctx.Done():
 						log.Debug("shutting down conn relay")
-						return
 					}
+
+					_ = inbound.Close()
+					_ = outbound.Close()
+					<-resChan
 					log.Debug("conn relay ends")
 				}(inbound)
 			}
@@ -166,14 +210,17 @@ func (p *Proxy) relayPacketLoop() {
 
 func NewProxy(ctx context.Context, cancel context.CancelFunc, sources []tunnel.Server, sink tunnel.Client) *Proxy {
 	var metricsCfg MetricsConfig
+	isServer := false
 	if cfg, ok := config.FromContext(ctx, Name).(*Config); ok && cfg != nil {
 		metricsCfg = cfg.Metrics
+		isServer = strings.EqualFold(strings.TrimSpace(cfg.RunType), "server")
 	}
 	return &Proxy{
 		sources:    sources,
 		sink:       sink,
 		ctx:        ctx,
 		cancel:     cancel,
+		isServer:   isServer,
 		metrics:    NewRuntimeMetrics(),
 		metricsCfg: metricsCfg,
 	}
@@ -188,7 +235,6 @@ func RegisterProxyCreator(name string, creator Creator) {
 }
 
 func NewProxyFromConfigData(data []byte, isJSON bool) (*Proxy, error) {
-	// create a unique context for each proxy instance to avoid duplicated authenticator
 	ctx := context.WithValue(context.Background(), Name+"_ID", rand.Int())
 	var err error
 	if isJSON {

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（例如 v1.0.0）'
+        description: '版本号（例如 v1.1.0）'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.1.0'
   push:
     tags:
       - 'v*'
@@ -26,10 +26,18 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Vet and Core Tests
+        run: |
+          go vet -stdmethods=false ./...
+          SHADOWSOCKS_SF_CAPACITY="-1" go test -race $(go list ./... | grep -v '/common/geodata')
+
       - name: Build multi-platform binaries
         run: |
           mkdir -p dist
-          LDFLAGS="-s -w"
+          VERSION="${{ inputs.version || github.ref_name }}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          PKG="github.com/p4gefau1t/trojan-go"
+          LDFLAGS="-s -w -buildid= -X ${PKG}/constant.Version=${VERSION} -X ${PKG}/constant.Commit=${COMMIT}"
 
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -tags "full" -trimpath -ldflags="$LDFLAGS" -o dist/trojan-go .
           tar -czf dist/trojan-go-linux-amd64.tar.gz -C dist trojan-go && rm dist/trojan-go

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestBuiltInDecoyServerStatic(t *testing.T) {
+func TestBuiltInDecoyServerStaticAndH2C(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -46,5 +46,34 @@ func TestBuiltInDecoyServerStatic(t *testing.T) {
 	defer resp404.Body.Close()
 	if resp404.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown path, got %d", resp404.StatusCode)
+	}
+	body404, _ := io.ReadAll(resp404.Body)
+	if strings.Contains(string(body404), "404 page not found") || !strings.Contains(string(body404), "<h1>404 Not Found</h1>") {
+		t.Fatalf("expected nginx HTML 404 body without Go default fingerprint, got: %s", string(body404))
+	}
+
+	resp405, err := http.Post("http://"+addr.String()+"/", "text/plain", strings.NewReader("probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp405.Body.Close()
+	if resp405.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST, got %d", resp405.StatusCode)
+	}
+
+	h2Protocols := new(http.Protocols)
+	h2Protocols.SetUnencryptedHTTP2(true)
+	h2Client := &http.Client{
+		Transport: &http.Transport{
+			Protocols: h2Protocols,
+		},
+	}
+	respH2, err := h2Client.Get("http://" + addr.String() + "/")
+	if err != nil {
+		t.Fatalf("expected unencrypted HTTP/2 fallback to succeed, got: %v", err)
+	}
+	defer respH2.Body.Close()
+	if respH2.ProtoMajor != 2 || respH2.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP/2 200 OK, got proto=%s status=%d", respH2.Proto, respH2.StatusCode)
 	}
 }

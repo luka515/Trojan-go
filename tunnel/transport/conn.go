@@ -13,3 +13,7 @@ type Conn struct {
 func (c *Conn) Metadata() *tunnel.Metadata {
 	return nil
 }
+
+func (c *Conn) UnwrapConn() net.Conn {
+	return c.Conn
+}

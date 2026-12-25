@@ -53,8 +53,9 @@ func init() {
 			TLS: TLSConfig{
 				Verify:           true,
 				VerifyHostName:   true,
+				ReuseSession:     true,
 				Fingerprint:      "",
-				ALPN:             []string{"http/1.1"},
+				ALPN:             []string{"h2", "http/1.1"},
 				HandshakeTimeout: 15,
 			},
 		}

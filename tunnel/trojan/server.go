@@ -24,7 +24,12 @@ import (
 const (
 	defaultAuthTimeout = 15 * time.Second
 	maxPaddingLen      = 4096
+	trojanHashHeader   = 58 // 56-byte lowercase hex SHA224 + "\r\n"
 )
+
+func isLowerHex(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
 
 // InboundConn is a trojan inbound connection
 type InboundConn struct {
@@ -76,16 +81,31 @@ func (c *InboundConn) Close() error {
 }
 
 func (c *InboundConn) Auth() error {
-	userHash := [56]byte{}
-	if _, err := io.ReadFull(c.Conn, userHash[:]); err != nil {
-		return common.NewError("failed to read hash").Base(err)
+	// Stream-validate the 58-byte prefix (56 lowercase hex chars + CRLF) as bytes arrive
+	// so short HTTP/1.1, HTTP/2 ("PRI *"), or arbitrary probe packets fall back immediately
+	// without waiting for 58 bytes or auth_timeout.
+	var header [trojanHashHeader]byte
+	readN := 0
+	for readN < trojanHashHeader {
+		n, err := c.Conn.Read(header[readN:])
+		for i := readN; i < readN+n; i++ {
+			b := header[i]
+			if (i < 56 && !isLowerHex(b)) || (i == 56 && b != '\r') || (i == 57 && b != '\n') {
+				return common.NewError("invalid trojan header prefix")
+			}
+		}
+		readN += n
+		if err != nil {
+			return common.NewError("failed to read hash").Base(err)
+		}
 	}
 
-	valid, user := c.auth.AuthUser(string(userHash[:]))
+	hashStr := string(header[:56])
+	valid, user := c.auth.AuthUser(hashStr)
 	if !valid {
-		return common.NewError("invalid hash:" + string(userHash[:]))
+		return common.NewError("invalid hash:" + hashStr)
 	}
-	c.hash = string(userHash[:])
+	c.hash = hashStr
 	c.user = user
 
 	ip, _, err := net.SplitHostPort(c.Conn.RemoteAddr().String())
@@ -108,19 +128,12 @@ func (c *InboundConn) Auth() error {
 		}
 	}()
 
-	crlf := [2]byte{}
-	if _, err = io.ReadFull(c.Conn, crlf[:]); err != nil {
-		return err
-	}
-	if crlf[0] != 0x0d || crlf[1] != 0x0a {
-		return common.NewError("invalid crlf after hash")
-	}
-
 	c.metadata = &tunnel.Metadata{}
 	if err := c.metadata.ReadFrom(c.Conn); err != nil {
 		return err
 	}
 
+	var crlf [2]byte
 	if _, err = io.ReadFull(c.Conn, crlf[:]); err != nil {
 		return err
 	}
@@ -172,7 +185,7 @@ func (s *Server) Close() error {
 func (s *Server) acceptLoop() {
 	for {
 		conn, err := s.underlay.AcceptConn(&Tunnel{})
-		if err != nil { // Closing
+		if err != nil {
 			log.Error(common.NewError("trojan failed to accept conn").Base(err))
 			select {
 			case <-s.ctx.Done():
@@ -335,4 +348,8 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 	go s.acceptLoop()
 	log.Debug("trojan server created")
 	return s, nil
+}
+
+func (c *InboundConn) UnwrapConn() net.Conn {
+	return c.Conn
 }

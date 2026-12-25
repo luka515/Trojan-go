@@ -31,6 +31,18 @@ import (
 
 const defaultTLSHandshakeTimeout = 15 * time.Second
 
+var http1MethodPrefixes = [][]byte{
+	[]byte("GET "),
+	[]byte("POST"),
+	[]byte("HEAD"),
+	[]byte("PUT "),
+	[]byte("DELE"),
+	[]byte("OPTI"),
+	[]byte("PATC"),
+	[]byte("CONN"),
+	[]byte("TRAC"),
+}
+
 // Server is a tls server
 type Server struct {
 	fallbackAddress       *tunnel.Address
@@ -66,17 +78,57 @@ func (s *Server) Close() error {
 	return s.underlay.Close()
 }
 
+func normalizeDomain(s string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+}
+
 func isDomainNameMatched(pattern string, domainName string) bool {
+	pattern = normalizeDomain(pattern)
+	domainName = normalizeDomain(domainName)
+	if pattern == "" || domainName == "" {
+		return false
+	}
 	if strings.HasPrefix(pattern, "*.") {
 		suffix := pattern[2:]
+		if suffix == "" {
+			return false
+		}
 		domainPrefixLen := len(domainName) - len(suffix) - 1
-		return strings.HasSuffix(domainName, suffix) && domainPrefixLen > 0 && !strings.Contains(domainName[:domainPrefixLen], ".")
+		return strings.HasSuffix(domainName, "."+suffix) && domainPrefixLen > 0 && !strings.Contains(domainName[:domainPrefixLen], ".")
 	}
 	return pattern == domainName
 }
 
+func hasHTTP1MethodPrefix(r io.Reader) bool {
+	var buf [4]byte
+	readN := 0
+	for readN < len(buf) {
+		n, err := r.Read(buf[readN : readN+1])
+		if n > 0 {
+			readN += n
+			possible := false
+			for _, m := range http1MethodPrefixes {
+				if bytes.Equal(buf[:readN], m[:readN]) {
+					possible = true
+					break
+				}
+			}
+			if !possible {
+				return false
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if s.acmeManager != nil {
+		if s.verifySNI && normalizeDomain(hello.ServerName) == "" {
+			return nil, common.NewError("missing sni in client hello")
+		}
 		return s.acmeManager.GetCertificate(hello)
 	}
 	s.keyPairLock.RLock()
@@ -84,20 +136,28 @@ func (s *Server) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 	if len(s.keyPair) == 0 {
 		return nil, common.NewError("no TLS certificate loaded")
 	}
-	sni := s.keyPair[0].Leaf.Subject.CommonName
-	dnsNames := s.keyPair[0].Leaf.DNSNames
-	if s.sni != "" {
-		sni = s.sni
-	}
-	matched := isDomainNameMatched(sni, hello.ServerName)
-	for _, name := range dnsNames {
-		if isDomainNameMatched(name, hello.ServerName) {
-			matched = true
-			break
+	if s.verifySNI {
+		clientSNI := normalizeDomain(hello.ServerName)
+		if clientSNI == "" {
+			return nil, common.NewError("missing sni in client hello")
 		}
-	}
-	if s.verifySNI && !matched {
-		return nil, common.NewError("sni mismatched: " + hello.ServerName + ", expected: " + s.sni)
+		matched := false
+		if normalizeDomain(s.sni) != "" {
+			matched = isDomainNameMatched(s.sni, clientSNI)
+		} else if s.keyPair[0].Leaf != nil {
+			if isDomainNameMatched(s.keyPair[0].Leaf.Subject.CommonName, clientSNI) {
+				matched = true
+			}
+			for _, name := range s.keyPair[0].Leaf.DNSNames {
+				if isDomainNameMatched(name, clientSNI) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return nil, common.NewError("sni mismatched: " + hello.ServerName + ", expected: " + s.sni)
+		}
 	}
 	return &s.keyPair[0], nil
 }
@@ -114,17 +174,29 @@ func (s *Server) acceptLoop() {
 			return
 		}
 		go func(conn net.Conn) {
+			nextProtos := s.alpn
+			if s.nextHTTP.Load() && len(nextProtos) > 0 {
+				filtered := make([]string, 0, len(nextProtos))
+				for _, p := range nextProtos {
+					if !strings.EqualFold(p, "h2") {
+						filtered = append(filtered, p)
+					}
+				}
+				if len(filtered) == 0 {
+					filtered = []string{"http/1.1"}
+				}
+				nextProtos = filtered
+			}
+
 			tlsConfig := &tls.Config{
 				MinVersion:               tls.VersionTLS12,
 				CipherSuites:             s.cipherSuite,
 				PreferServerCipherSuites: s.PreferServerCipher,
 				SessionTicketsDisabled:   !s.sessionTicket,
-				NextProtos:               s.alpn,
+				NextProtos:               nextProtos,
 				KeyLogWriter:             s.keyLogger,
 				GetCertificate:           s.getCertificate,
 			}
-
-			// ------------------------ WAR ZONE ----------------------------
 
 			handshakeRewindConn := common.NewRewindConn(conn)
 			handshakeRewindConn.SetBufferSize(2048)
@@ -136,9 +208,9 @@ func (s *Server) acceptLoop() {
 			tlsConn := tls.Server(handshakeRewindConn, tlsConfig)
 			err = tlsConn.Handshake()
 			handshakeRewindConn.StopBuffering()
+			_ = conn.SetDeadline(time.Time{})
 
 			if err != nil {
-				_ = conn.SetDeadline(time.Time{})
 				if strings.Contains(err.Error(), "first record does not look like a TLS handshake") {
 					// not a valid tls client hello
 					handshakeRewindConn.Rewind()
@@ -151,13 +223,12 @@ func (s *Server) acceptLoop() {
 							ProxyProtocol: s.fallbackProxyProtocol,
 						})
 					case s.httpResp != nil:
-						handshakeRewindConn.Write(s.httpResp)
+						_, _ = handshakeRewindConn.Write(s.httpResp)
 						handshakeRewindConn.Close()
 					default:
 						handshakeRewindConn.Close()
 					}
 				} else {
-					// in other cases, simply close it
 					tlsConn.Close()
 					log.Error(common.NewError("tls handshake failed").Base(err))
 				}
@@ -174,16 +245,41 @@ func (s *Server) acceptLoop() {
 			log.Info("tls connection from", conn.RemoteAddr())
 			log.Trace("tls handshake", tls.CipherSuiteName(state.CipherSuite), state.DidResume, state.NegotiatedProtocol)
 
-			// we use a real http header parser to mimic a real http server
+			// Fast path for standard Trojan mode (no WebSocket overlay registered) or HTTP/2 ALPN:
+			// hand directly to upper layer without blocking on http.ReadRequest.
+			if !s.nextHTTP.Load() || state.NegotiatedProtocol == "h2" {
+				select {
+				case s.connChan <- &transport.Conn{
+					Conn: tlsConn,
+				}:
+				case <-s.ctx.Done():
+					_ = tlsConn.Close()
+				}
+				return
+			}
+
+			// WebSocket overlay is registered: fast-screen 1..4 bytes for HTTP/1.1 method prefix
+			// so non-HTTP streams (Trojan / AEAD / short probes) never stall waiting for ReadRequest.
 			rewindConn := common.NewRewindConn(tlsConn)
 			rewindConn.SetBufferSize(1024)
-			r := bufio.NewReader(rewindConn)
-			httpReq, err := http.ReadRequest(r)
-			_ = conn.SetDeadline(time.Time{})
+			if s.handshakeTimeout > 0 {
+				_ = conn.SetReadDeadline(time.Now().Add(s.handshakeTimeout))
+			}
+			isHTTP := hasHTTP1MethodPrefix(rewindConn)
 			rewindConn.Rewind()
+			var httpReq *http.Request
+			if isHTTP {
+				r := bufio.NewReader(rewindConn)
+				httpReq, err = http.ReadRequest(r)
+				if err != nil {
+					isHTTP = false
+				}
+				rewindConn.Rewind()
+			}
+			_ = conn.SetReadDeadline(time.Time{})
 			rewindConn.StopBuffering()
-			if err != nil {
-				// this is not a http request. pass it to trojan protocol layer for further inspection
+
+			if !isHTTP {
 				select {
 				case s.connChan <- &transport.Conn{
 					Conn: rewindConn,
@@ -191,30 +287,16 @@ func (s *Server) acceptLoop() {
 				case <-s.ctx.Done():
 					rewindConn.Close()
 				}
-			} else {
-				if !s.nextHTTP.Load() {
-					// there is no websocket layer waiting for connections, redirect it
-					log.Error("incoming http request, but no websocket server is listening")
-					if s.fallbackAddress != nil {
-						s.redir.Redirect(&redirector.Redirection{
-							InboundConn:   rewindConn,
-							RedirectTo:    s.fallbackAddress,
-							ProxyProtocol: s.fallbackProxyProtocol,
-						})
-					} else {
-						rewindConn.Close()
-					}
-					return
-				}
-				// this is a http request, pass it to websocket protocol layer
-				log.Debug("http req: ", httpReq)
-				select {
-				case s.wsChan <- &transport.Conn{
-					Conn: rewindConn,
-				}:
-				case <-s.ctx.Done():
-					rewindConn.Close()
-				}
+				return
+			}
+
+			log.Debug("http req: ", httpReq)
+			select {
+			case s.wsChan <- &transport.Conn{
+				Conn: rewindConn,
+			}:
+			case <-s.ctx.Done():
+				rewindConn.Close()
 			}
 		}(conn)
 	}
@@ -224,7 +306,6 @@ func (s *Server) AcceptConn(overlay tunnel.Tunnel) (tunnel.Conn, error) {
 	if _, ok := overlay.(*websocket.Tunnel); ok {
 		s.nextHTTP.Store(true)
 		log.Debug("next proto http")
-		// websocket overlay
 		select {
 		case conn := <-s.wsChan:
 			return conn, nil
@@ -232,7 +313,6 @@ func (s *Server) AcceptConn(overlay tunnel.Tunnel) (tunnel.Conn, error) {
 			return nil, common.NewError("transport server closed")
 		}
 	}
-	// trojan overlay
 	select {
 	case conn := <-s.connChan:
 		return conn, nil
@@ -375,6 +455,18 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 		acmeManager *autocert.Manager
 	)
 	alpn := append([]string(nil), cfg.TLS.ALPN...)
+	if cfg.Websocket.Enabled && len(alpn) > 0 {
+		filtered := make([]string, 0, len(alpn))
+		for _, p := range alpn {
+			if !strings.EqualFold(p, "h2") {
+				filtered = append(filtered, p)
+			}
+		}
+		if len(filtered) == 0 {
+			filtered = []string{"http/1.1"}
+		}
+		alpn = filtered
+	}
 
 	if cfg.TLS.ACME.Enabled {
 		var err error

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"crypto/subtle"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -217,8 +218,17 @@ type Authenticator struct {
 }
 
 func (a *Authenticator) AuthUser(hash string) (bool, statistic.User) {
-	if user, found := a.users.Load(hash); found {
-		return true, user.(*User)
+	var matchedUser *User
+	hashBytes := []byte(hash)
+	a.users.Range(func(k, v interface{}) bool {
+		keyStr, ok := k.(string)
+		if ok && len(keyStr) == len(hashBytes) && subtle.ConstantTimeCompare([]byte(keyStr), hashBytes) == 1 {
+			matchedUser = v.(*User)
+		}
+		return true
+	})
+	if matchedUser != nil {
+		return true, matchedUser
 	}
 	return false, nil
 }

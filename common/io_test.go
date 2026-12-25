@@ -35,3 +35,36 @@ func TestBufferedReader(t *testing.T) {
 		t.Fail()
 	}
 }
+
+type recordSpyWriter struct {
+	writes []int
+	buf    bytes.Buffer
+}
+
+func (w *recordSpyWriter) Write(p []byte) (int, error) {
+	w.writes = append(w.writes, len(p))
+	return w.buf.Write(p)
+}
+
+func TestCopyBufferShaped(t *testing.T) {
+	payload := make([]byte, 64*1024)
+	_, _ = rand.Reader.Read(payload)
+
+	spy := &recordSpyWriter{}
+	n, err := CopyBufferShaped(spy, bytes.NewReader(payload), EarlyShapeQuota)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if int(n) != len(payload) || !bytes.Equal(spy.buf.Bytes(), payload) {
+		t.Fatalf("payload mismatch: wrote %d, expected %d", n, len(payload))
+	}
+	if len(spy.writes) < 18 {
+		t.Fatalf("expected early 16KiB to be split into multiple randomized records, got only %d writes", len(spy.writes))
+	}
+	if spy.writes[0] < shapeMinChunk || spy.writes[0] > shapeMaxChunk {
+		t.Fatalf("expected first shaped write in [%d, %d], got %d", shapeMinChunk, shapeMaxChunk, spy.writes[0])
+	}
+	if spy.writes[len(spy.writes)-1] != BufferSize32K {
+		t.Fatalf("expected bulk data after quota to pass through as full 32KiB buffer, got %d", spy.writes[len(spy.writes)-1])
+	}
+}

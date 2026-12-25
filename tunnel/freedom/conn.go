@@ -141,3 +141,7 @@ func (c *SocksPacketConn) Close() error {
 	c.socksClient.Close()
 	return c.PacketConn.Close()
 }
+
+func (c *Conn) UnwrapConn() net.Conn {
+	return c.Conn
+}

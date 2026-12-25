@@ -108,3 +108,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags "full" -trimpath -ldflags="
 # 4. 运行单元测试与竞态检测（可选）
 go test -race ./common ./config ./statistic/memory ./tunnel/freedom ./tunnel/trojan ./tunnel/tls ./redirector ./url
 ```
+
+---
+
+## 六、抗主动探测深化、早期下行切分与 Go 1.27 升级（v1.1.0）
+
+1. **严格 SNI 证书守卫与现代 TLS 默认参数 (`tunnel/tls/`)**
+   - 修复空 `CommonName` 证书在收到无 SNI 的 IP 直连扫段时触发空字符串相等而漏出真实证书的问题，增加域名大小写与末尾点号归一化比对。
+   - 默认开启 TLS 会话票据（`ssl.reuse_session: true`）与双栈 `ALPN: ["h2", "http/1.1"]`（启用 WebSocket 时自动收敛为 `http/1.1`），升级工具链至 **Go 1.27.5**。
+2. **流式首包十六进制快筛与恒定时间鉴权 (`tunnel/trojan/server.go`, `statistic/memory/memory.go`)**
+   - 消除纯 Trojan 模式在 TLS 层与鉴权层的双重阻塞等待，逐字节校验前 56 位小写十六进制与 `CRLF`，非合法首包立即毫秒级退回并转交回落站；内存密码哈希升级为 `subtle.ConstantTimeCompare`。
+3. **内置伪装站 HTTP/1.1 + HTTP/2 (h2c) 双栈与 Nginx 错误页拟态 (`redirector/decoy.go`)**
+   - 基于 Go 标准库 `http.Protocols` 原生支持明文 HTTP/2（`h2c`）回落，消除 `ALPN: h2` 协商与回落解析不一致的问题。
+   - 使用 Nginx 标准 HTML `403 / 404 / 405 / 502` 响应体替换 Go `net/http` 默认 19 字节纯文本 `404` 指纹，并补齐读写与请求头大小限制。
+4. **前 16KiB 下行 TLS 记录随机切分与连接半关闭 (`common/pool.go`, `proxy/proxy.go`, `tunnel/transport/`)**
+   - 服务端下行前 16KiB 窗口内对大于 1KiB 的突发握手数据按 `256–960` 字节随机切分写入，超出阈值后恢复 32KiB 缓冲池直通；支持透明流 `CloseWrite()` 半关闭与入站 `TCP_NODELAY` / `KeepAlive` 调优。
+5. **分享链接快速输出与 CI 清理 (`proxy/option.go`, `.github/workflows/`)**
+   - 新增 `-print-link`（可选 `-public-host`）一键从配置文件输出通用 `trojan://` 链接与 Mihomo 配置片段；清理旧版冲突 Actions，并在发版构建中注入版本号与 Git Commit。

@@ -2,10 +2,13 @@ package redirector
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -59,6 +62,18 @@ body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-se
 </html>
 `
 
+func writeNginxError(w http.ResponseWriter, r *http.Request, code int, title string, serverHeader string) {
+	w.Header().Set("Server", serverHeader)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	if r.Method == http.MethodHead {
+		return
+	}
+	body := fmt.Sprintf("<html>\r\n<head><title>%s</title></head>\r\n<body>\r\n<center><h1>%s</h1></center>\r\n<hr><center>%s</center>\r\n</body>\r\n</html>\r\n",
+		title, title, serverHeader)
+	_, _ = io.WriteString(w, body)
+}
+
 func buildDecoyHandler(cfg FallbackServerConfig) (http.Handler, error) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if mode == "" {
@@ -101,21 +116,58 @@ func buildDecoyHandler(cfg FallbackServerConfig) (http.Handler, error) {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 15 * time.Second,
 		}
+		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
+			writeNginxError(w, r, http.StatusBadGateway, "502 Bad Gateway", serverHeader)
+		}
 		return rp, nil
 
 	case "static":
 		var inner http.Handler
 		if cfg.StaticDir != "" {
-			inner = http.FileServer(http.Dir(cfg.StaticDir))
+			fsys := http.Dir(cfg.StaticDir)
+			fileServer := http.FileServer(fsys)
+			inner = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					writeNginxError(w, r, http.StatusMethodNotAllowed, "405 Not Allowed", serverHeader)
+					return
+				}
+				cleanPath := path.Clean("/" + r.URL.Path)
+				f, err := fsys.Open(cleanPath)
+				if err != nil {
+					writeNginxError(w, r, http.StatusNotFound, "404 Not Found", serverHeader)
+					return
+				}
+				stat, err := f.Stat()
+				_ = f.Close()
+				if err != nil {
+					writeNginxError(w, r, http.StatusNotFound, "404 Not Found", serverHeader)
+					return
+				}
+				if stat.IsDir() {
+					idx, err := fsys.Open(path.Join(cleanPath, "index.html"))
+					if err != nil {
+						writeNginxError(w, r, http.StatusForbidden, "403 Forbidden", serverHeader)
+						return
+					}
+					_ = idx.Close()
+				}
+				fileServer.ServeHTTP(w, r)
+			})
 		} else {
 			inner = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					writeNginxError(w, r, http.StatusMethodNotAllowed, "405 Not Allowed", serverHeader)
+					return
+				}
 				if r.URL.Path != "/" && r.URL.Path != "/index.html" {
-					http.NotFound(w, r)
+					writeNginxError(w, r, http.StatusNotFound, "404 Not Found", serverHeader)
 					return
 				}
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(defaultDecoyHTML))
+				if r.Method != http.MethodHead {
+					_, _ = w.Write([]byte(defaultDecoyHTML))
+				}
 			})
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +181,8 @@ func buildDecoyHandler(cfg FallbackServerConfig) (http.Handler, error) {
 	}
 }
 
-// StartDecoyServer starts the optional built-in lightweight HTTP fallback server
-// when fallback_server.enabled is true in config. It listens synchronously so
-// downstream fallback checks immediately succeed, and stops when ctx is canceled.
+// StartDecoyServer starts the optional built-in lightweight HTTP/1.1 + HTTP/2 (h2c)
+// fallback server when fallback_server.enabled is true in config.
 func StartDecoyServer(ctx context.Context) error {
 	rawCfg := config.FromContext(ctx, DecoyName)
 	if rawCfg == nil {
@@ -159,10 +210,18 @@ func startDecoyServerWithConfig(ctx context.Context, cfg FallbackServerConfig) (
 		return nil, common.NewError("failed to listen built-in fallback server on " + listenAddr).Base(err)
 	}
 
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+
 	srv := &http.Server{
 		Handler:           handler,
+		Protocols:         protocols,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 * 1024,
 	}
 
 	go func() {

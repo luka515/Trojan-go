@@ -221,3 +221,7 @@ func NewClient(ctx context.Context, client tunnel.Client) (*Client, error) {
 		cancel:   cancel,
 	}, nil
 }
+
+func (c *OutboundConn) UnwrapConn() net.Conn {
+	return c.Conn
+}

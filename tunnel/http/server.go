@@ -196,3 +196,7 @@ func NewServer(ctx context.Context, underlay tunnel.Server) (*Server, error) {
 	go server.acceptLoop()
 	return server, nil
 }
+
+func (c *ConnectConn) UnwrapConn() net.Conn {
+	return c.Conn
+}

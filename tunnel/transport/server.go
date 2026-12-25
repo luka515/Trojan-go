@@ -25,6 +25,8 @@ type Server struct {
 	wsChan      chan tunnel.Conn
 	httpLock    sync.RWMutex
 	nextHTTP    bool
+	noDelay     bool
+	keepAlive   bool
 	ctx         context.Context
 	cancel      context.CancelFunc
 }
@@ -50,12 +52,19 @@ func (s *Server) acceptLoop() {
 			return
 		}
 
+		if tc, ok := tcpConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(s.noDelay)
+			_ = tc.SetKeepAlive(s.keepAlive)
+			if s.keepAlive {
+				_ = tc.SetKeepAlivePeriod(30 * time.Second)
+			}
+		}
+
 		go func(tcpConn net.Conn) {
 			log.Info("tcp connection from", tcpConn.RemoteAddr())
 			s.httpLock.RLock()
 			if s.nextHTTP { // plaintext mode enabled
 				s.httpLock.RUnlock()
-				// we use real http header parser to mimic a real http server
 				rewindConn := common.NewRewindConn(tcpConn)
 				rewindConn.SetBufferSize(512)
 				defer rewindConn.StopBuffering()
@@ -65,12 +74,10 @@ func (s *Server) acceptLoop() {
 				rewindConn.Rewind()
 				rewindConn.StopBuffering()
 				if err != nil {
-					// this is not a http request, pass it to trojan protocol layer for further inspection
 					s.connChan <- &Conn{
 						Conn: rewindConn,
 					}
 				} else {
-					// this is a http request, pass it to websocket protocol layer
 					log.Debug("plaintext http request: ", httpReq)
 					s.wsChan <- &Conn{
 						Conn: rewindConn,
@@ -87,7 +94,6 @@ func (s *Server) acceptLoop() {
 }
 
 func (s *Server) AcceptConn(overlay tunnel.Tunnel) (tunnel.Conn, error) {
-	// TODO fix import cycle
 	if overlay != nil && (overlay.Name() == "WEBSOCKET" || overlay.Name() == "HTTP") {
 		s.httpLock.Lock()
 		s.nextHTTP = true
@@ -164,6 +170,8 @@ func NewServer(ctx context.Context, _ tunnel.Server) (*Server, error) {
 	server := &Server{
 		tcpListener: tcpListener,
 		cmd:         cmd,
+		noDelay:     cfg.TCP.NoDelay,
+		keepAlive:   cfg.TCP.KeepAlive,
 		ctx:         ctx,
 		cancel:      cancel,
 		connChan:    make(chan tunnel.Conn, 32),

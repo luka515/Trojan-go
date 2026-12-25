@@ -139,3 +139,7 @@ func (w *StickyWriter) Write(p []byte) (int, error) {
 	}
 	return w.rawWriter.Write(p)
 }
+
+func (c *RewindConn) UnwrapConn() net.Conn {
+	return c.Conn
+}
