@@ -16,6 +16,7 @@ type Config struct {
 type TCPConfig struct {
 	KeepAlive bool `json:"keep_alive" yaml:"keep-alive"`
 	NoDelay   bool `json:"no_delay" yaml:"no-delay"`
+	FastOpen  bool `json:"fast_open" yaml:"fast-open"`
 }
 
 type TransportPluginConfig struct {
@@ -33,6 +34,7 @@ func init() {
 			TCP: TCPConfig{
 				NoDelay:   true,
 				KeepAlive: true,
+				FastOpen:  true,
 			},
 		}
 	})

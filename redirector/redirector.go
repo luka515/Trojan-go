@@ -12,7 +12,36 @@ import (
 	"github.com/p4gefau1t/trojan-go/log"
 )
 
-const defaultDialTimeout = 10 * time.Second
+const (
+	defaultDialTimeout       = 10 * time.Second
+	defaultHalfCloseDrainTTL = 5 * time.Second
+)
+
+type closeWriter interface {
+	CloseWrite() error
+}
+
+type connUnwrapper interface {
+	UnwrapConn() net.Conn
+}
+
+func tryCloseWrite(c net.Conn) bool {
+	for c != nil {
+		if cw, ok := c.(closeWriter); ok {
+			return cw.CloseWrite() == nil
+		}
+		if u, ok := c.(connUnwrapper); ok {
+			next := u.UnwrapConn()
+			if next == c {
+				break
+			}
+			c = next
+			continue
+		}
+		break
+	}
+	return false
+}
 
 type Dial func(net.Addr) (net.Conn, error)
 
@@ -102,17 +131,34 @@ func (r *Redirector) worker() {
 					}
 				}
 
-				errChan := make(chan error, 2)
-				copyConn := func(a, b net.Conn) {
-					_, err := common.CopyBuffer(a, b)
-					errChan <- err
+				type copyDone struct {
+					halfClosed bool
+					err        error
+				}
+				errChan := make(chan copyDone, 2)
+				copyConn := func(dst, src net.Conn) {
+					_, err := common.CopyBuffer(dst, src)
+					halfClosed := tryCloseWrite(dst)
+					errChan <- copyDone{halfClosed: halfClosed, err: err}
 				}
 				go copyConn(outboundConn, redirection.InboundConn)
 				go copyConn(redirection.InboundConn, outboundConn)
 				select {
-				case err := <-errChan:
-					if err != nil {
-						log.Error(common.NewError("failed to redirect").Base(err))
+				case first := <-errChan:
+					if first.err != nil {
+						log.Debug(common.NewError("redirect stream ended").Base(first.err))
+					}
+					if first.halfClosed {
+						drainTimer := time.NewTimer(defaultHalfCloseDrainTTL)
+						select {
+						case second := <-errChan:
+							if second.err != nil {
+								log.Debug(common.NewError("redirect reverse stream ended").Base(second.err))
+							}
+						case <-drainTimer.C:
+						case <-r.ctx.Done():
+						}
+						drainTimer.Stop()
 					}
 					log.Info("redirection done")
 				case <-r.ctx.Done():

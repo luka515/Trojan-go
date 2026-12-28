@@ -3,9 +3,11 @@ package freedom
 import (
 	"context"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/p4gefau1t/trojan-go/common"
@@ -13,13 +15,15 @@ import (
 )
 
 const (
-	defaultDNSCacheTTL      = 60 * time.Second
-	maxDNSCacheEntries      = 4096
-	dnsLookupTimeout        = 3 * time.Second
-	happyEyeballsDelay      = 250 * time.Millisecond
-	defaultDialTimeout      = 15 * time.Second
-	defaultKeepAlive        = 30 * time.Second
-	maxHappyEyeballsTargets = 8
+	defaultDNSCacheTTL        = 60 * time.Second
+	defaultDNSCacheRefreshTTL = 45 * time.Second
+	defaultDNSCacheStaleTTL   = 180 * time.Second
+	maxDNSCacheEntries        = 4096
+	dnsLookupTimeout          = 3 * time.Second
+	happyEyeballsDelay        = 250 * time.Millisecond
+	defaultDialTimeout        = 15 * time.Second
+	defaultKeepAlive          = 30 * time.Second
+	maxHappyEyeballsTargets   = 8
 )
 
 var defaultFallbackDNSServers = []string{
@@ -28,15 +32,31 @@ var defaultFallbackDNSServers = []string{
 }
 
 type dnsCacheEntry struct {
-	ips    []net.IP
-	expire time.Time
+	ips        []net.IP
+	refreshAt  time.Time
+	staleUntil time.Time
+	lastUsed   atomic.Int64
+}
+
+type dnsFlight struct {
+	done chan struct{}
+	ips  []net.IP
+	err  error
 }
 
 type fallbackResolver struct {
-	servers []string
-	ttl     time.Duration
-	mu      sync.RWMutex
-	cache   map[string]dnsCacheEntry
+	servers    []string
+	ttl        time.Duration
+	refreshTTL time.Duration
+	staleTTL   time.Duration
+	maxEntries int
+	lookupFn   func(ctx context.Context, host string) ([]net.IP, error)
+
+	mu    sync.RWMutex
+	cache map[string]*dnsCacheEntry
+
+	flightMu sync.Mutex
+	inflight map[string]*dnsFlight
 }
 
 var sharedDefaultResolver = newFallbackResolver(nil)
@@ -57,23 +77,33 @@ func newFallbackResolver(customServers []string) *fallbackResolver {
 		servers = append(servers, defaultFallbackDNSServers...)
 	}
 	return &fallbackResolver{
-		servers: servers,
-		ttl:     defaultDNSCacheTTL,
-		cache:   make(map[string]dnsCacheEntry),
+		servers:    servers,
+		ttl:        defaultDNSCacheTTL,
+		refreshTTL: defaultDNSCacheRefreshTTL,
+		staleTTL:   defaultDNSCacheStaleTTL,
+		maxEntries: maxDNSCacheEntries,
+		cache:      make(map[string]*dnsCacheEntry),
+		inflight:   make(map[string]*dnsFlight),
 	}
 }
 
 func (r *fallbackResolver) lookupCache(key string) ([]net.IP, bool) {
+	ips, ok, _ := r.lookupCacheEntry(key)
+	return ips, ok
+}
+
+func (r *fallbackResolver) lookupCacheEntry(key string) (ips []net.IP, hit bool, needsRefresh bool) {
 	now := time.Now()
 	r.mu.RLock()
 	entry, ok := r.cache[key]
 	r.mu.RUnlock()
-	if !ok || now.After(entry.expire) {
-		return nil, false
+	if !ok || now.After(entry.staleUntil) {
+		return nil, false, false
 	}
+	entry.lastUsed.Store(now.UnixNano())
 	out := make([]net.IP, len(entry.ips))
 	copy(out, entry.ips)
-	return out, true
+	return out, true, !now.Before(entry.refreshAt)
 }
 
 func (r *fallbackResolver) storeCache(key string, ips []net.IP) {
@@ -81,22 +111,153 @@ func (r *fallbackResolver) storeCache(key string, ips []net.IP) {
 	stored := make([]net.IP, len(ips))
 	copy(stored, ips)
 
+	ttl := r.ttl
+	if ttl <= 0 {
+		ttl = defaultDNSCacheTTL
+	}
+	refreshTTL := r.refreshTTL
+	if refreshTTL <= 0 || refreshTTL > ttl {
+		refreshTTL = ttl * 3 / 4
+	}
+	staleTTL := r.staleTTL
+	if staleTTL < ttl {
+		staleTTL = ttl
+	}
+	limit := r.maxEntries
+	if limit <= 0 {
+		limit = maxDNSCacheEntries
+	}
+
+	entry := &dnsCacheEntry{
+		ips:        stored,
+		refreshAt:  now.Add(refreshTTL),
+		staleUntil: now.Add(staleTTL),
+	}
+	entry.lastUsed.Store(now.UnixNano())
+
 	r.mu.Lock()
-	if len(r.cache) >= maxDNSCacheEntries {
-		for k, v := range r.cache {
-			if now.After(v.expire) {
-				delete(r.cache, k)
+	if r.cache == nil {
+		r.cache = make(map[string]*dnsCacheEntry)
+	}
+	if _, exists := r.cache[key]; !exists && len(r.cache) >= limit {
+		r.evictLocked(now, limit)
+	}
+	r.cache[key] = entry
+	r.mu.Unlock()
+}
+
+func (r *fallbackResolver) evictLocked(now time.Time, limit int) {
+	for k, v := range r.cache {
+		if now.After(v.staleUntil) {
+			delete(r.cache, k)
+		}
+	}
+	if len(r.cache) < limit {
+		return
+	}
+
+	type candidate struct {
+		key      string
+		lastUsed int64
+	}
+	items := make([]candidate, 0, len(r.cache))
+	for k, v := range r.cache {
+		items = append(items, candidate{key: k, lastUsed: v.lastUsed.Load()})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].lastUsed < items[j].lastUsed
+	})
+
+	evictCount := len(items) / 4
+	if evictCount < 1 {
+		evictCount = 1
+	}
+	for i := 0; i < evictCount; i++ {
+		delete(r.cache, items[i].key)
+	}
+}
+
+func (r *fallbackResolver) lookupBudget() time.Duration {
+	return dnsLookupTimeout * time.Duration(len(r.servers)+1)
+}
+
+func (r *fallbackResolver) startFlight(key string) *dnsFlight {
+	r.flightMu.Lock()
+	if r.inflight == nil {
+		r.inflight = make(map[string]*dnsFlight)
+	}
+	if call, ok := r.inflight[key]; ok {
+		r.flightMu.Unlock()
+		return call
+	}
+	call := &dnsFlight{done: make(chan struct{})}
+	r.inflight[key] = call
+	r.flightMu.Unlock()
+
+	go func() {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), r.lookupBudget())
+		defer cancel()
+
+		var (
+			ips []net.IP
+			err error
+		)
+		if r.lookupFn != nil {
+			ips, err = r.lookupFn(lookupCtx, key)
+		} else {
+			ips, err = r.lookupUpstream(lookupCtx, key)
+		}
+		if err == nil && len(ips) > 0 {
+			r.storeCache(key, ips)
+		}
+
+		call.ips = ips
+		call.err = err
+		r.flightMu.Lock()
+		delete(r.inflight, key)
+		r.flightMu.Unlock()
+		close(call.done)
+	}()
+
+	return call
+}
+
+func (r *fallbackResolver) lookupUpstream(ctx context.Context, key string) ([]net.IP, error) {
+	// 1. Try system default resolver first.
+	sysCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
+	addrs, err := net.DefaultResolver.LookupIPAddr(sysCtx, key)
+	cancel()
+
+	var ips []net.IP
+	if err == nil {
+		ips = dedupIPAddrs(addrs)
+	}
+
+	// 2. Fallback to configured public DNS servers if system DNS fails or returns nothing.
+	if len(ips) == 0 {
+		lastErr := err
+		for _, srv := range r.servers {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			fallbackIPs, ferr := r.lookupWithServer(ctx, srv, key)
+			if ferr == nil && len(fallbackIPs) > 0 {
+				log.Debug("dns fallback resolved", key, "via", srv)
+				ips = fallbackIPs
+				break
+			}
+			if ferr != nil {
+				lastErr = ferr
 			}
 		}
-		if len(r.cache) >= maxDNSCacheEntries {
-			r.cache = make(map[string]dnsCacheEntry)
+		if len(ips) == 0 {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, common.NewError("no IP address resolved for " + key)
 		}
 	}
-	r.cache[key] = dnsCacheEntry{
-		ips:    stored,
-		expire: now.Add(r.ttl),
-	}
-	r.mu.Unlock()
+	return ips, nil
 }
 
 func (r *fallbackResolver) lookupWithServer(ctx context.Context, server, host string) ([]net.IP, error) {
@@ -143,47 +304,23 @@ func (r *fallbackResolver) ResolveIPs(ctx context.Context, host string, preferIP
 		return nil, common.NewError("empty hostname")
 	}
 
-	if cached, ok := r.lookupCache(key); ok {
+	if cached, ok, needsRefresh := r.lookupCacheEntry(key); ok {
+		if needsRefresh {
+			_ = r.startFlight(key)
+		}
 		return orderIPs(cached, preferIPv4), nil
 	}
 
-	// 1. Try system default resolver first.
-	sysCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
-	addrs, err := net.DefaultResolver.LookupIPAddr(sysCtx, key)
-	cancel()
-
-	var ips []net.IP
-	if err == nil {
-		ips = dedupIPAddrs(addrs)
-	}
-
-	// 2. Fallback to configured public DNS servers if system DNS fails or returns nothing.
-	if len(ips) == 0 {
-		lastErr := err
-		for _, srv := range r.servers {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			fallbackIPs, ferr := r.lookupWithServer(ctx, srv, key)
-			if ferr == nil && len(fallbackIPs) > 0 {
-				log.Debug("dns fallback resolved", key, "via", srv)
-				ips = fallbackIPs
-				break
-			}
-			if ferr != nil {
-				lastErr = ferr
-			}
+	call := r.startFlight(key)
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
 		}
-		if len(ips) == 0 {
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, common.NewError("no IP address resolved for " + host)
-		}
+		return orderIPs(call.ips, preferIPv4), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-
-	r.storeCache(key, ips)
-	return orderIPs(ips, preferIPv4), nil
 }
 
 // orderIPs orders candidate IPs according to RFC 8305 (Happy Eyeballs):

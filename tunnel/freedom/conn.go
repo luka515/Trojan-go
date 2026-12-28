@@ -8,7 +8,6 @@ import (
 	"github.com/txthinking/socks5"
 
 	"github.com/p4gefau1t/trojan-go/common"
-	"github.com/p4gefau1t/trojan-go/log"
 	"github.com/p4gefau1t/trojan-go/tunnel"
 )
 
@@ -35,18 +34,24 @@ func (c *PacketConn) WriteWithMetadata(p []byte, m *tunnel.Metadata) (int, error
 }
 
 func (c *PacketConn) ReadWithMetadata(p []byte) (int, *tunnel.Metadata, error) {
-	n, addr, err := c.ReadFrom(p)
+	n, udpAddr, err := c.ReadFromUDP(p)
 	if err != nil {
 		return 0, nil, err
 	}
-	address, err := tunnel.NewAddressFromAddr("udp", addr.String())
-	if err != nil {
-		return 0, nil, err
+	ip := udpAddr.IP
+	addrType := tunnel.IPv6
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		addrType = tunnel.IPv4
 	}
-	metadata := &tunnel.Metadata{
-		Address: address,
-	}
-	return n, metadata, nil
+	return n, &tunnel.Metadata{
+		Address: &tunnel.Address{
+			IP:          ip,
+			Port:        udpAddr.Port,
+			NetworkType: "udp",
+			AddressType: addrType,
+		},
+	}, nil
 }
 
 func (c *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
@@ -101,7 +106,10 @@ type SocksPacketConn struct {
 }
 
 func (c *SocksPacketConn) WriteWithMetadata(payload []byte, metadata *tunnel.Metadata) (int, error) {
-	buf := bytes.NewBuffer(make([]byte, 0, MaxPacketSize))
+	bufPtr := common.GetBuffer8K()
+	defer common.PutBuffer8K(bufPtr)
+
+	buf := bytes.NewBuffer((*bufPtr)[:0])
 	buf.Write([]byte{0, 0, 0}) // RSV, FRAG
 	common.Must(metadata.Address.WriteTo(buf))
 	buf.Write(payload)
@@ -109,22 +117,23 @@ func (c *SocksPacketConn) WriteWithMetadata(payload []byte, metadata *tunnel.Met
 	if err != nil {
 		return 0, err
 	}
-	log.Debug("sent udp packet to " + c.socksAddr.String() + " with metadata " + metadata.String())
 	return len(payload), nil
 }
 
 func (c *SocksPacketConn) ReadWithMetadata(payload []byte) (int, *tunnel.Metadata, error) {
-	buf := make([]byte, MaxPacketSize)
-	n, from, err := c.PacketConn.ReadFrom(buf)
+	bufPtr := common.GetBuffer8K()
+	defer common.PutBuffer8K(bufPtr)
+
+	buf := *bufPtr
+	n, _, err := c.PacketConn.ReadFrom(buf)
 	if err != nil {
 		return 0, nil, err
 	}
 	if n < 4 {
 		return 0, nil, common.NewError("socks5 udp packet too short")
 	}
-	log.Debug("recv udp packet from " + from.String())
 	addr := new(tunnel.Address)
-	r := bytes.NewBuffer(buf[3:n])
+	r := bytes.NewReader(buf[3:n])
 	if err := addr.ReadFrom(r); err != nil {
 		return 0, nil, common.NewError("socks5 failed to parse addr in the packet").Base(err)
 	}

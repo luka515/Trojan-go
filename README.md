@@ -107,6 +107,7 @@ proxies:
 
 | 版本 | 核心里程碑 |
 | :--- | :--- |
+| **`v1.2.0`** | 性能与隐身进阶：升级 **SWR + Singleflight** 零依赖 DNS 缓存与局部淘汰；新增 Linux 服务端 **TCP Fast Open**（`tcp.fast_open`，受限环境自动降级）；`install.sh` 集成自适应内核调优（BBR + `fq` + `TFO=3` + 按内存分档缓冲）；强化内置反代回落（剥离 `X-Forwarded-*`/`Via`/`X-Powered-By`、重写 `Origin`/`Referer`/3xx `Location`、对齐 Nginx 65s 超时）与回落优雅半关闭；消除 UDP 热路径逐包堆分配。 |
 | **`v1.1.0`** | 升级至 **Go 1.27.5**；落地严格 SNI 证书守卫、首包流式快筛与恒定时间比对、ALPN `h2`/`http/1.1`（`h2c`）双栈回落、Nginx 错误页拟态、前 16 KiB 下行随机切分器、TCP 半关闭优化、`-print-link` 与零依赖 `install.sh` 一键脚本。 |
 | **`v1.0.0`** | 脱离历史陈旧依赖，重构现代 Go 构建基线与 GitHub Actions 自动化多平台发版流水线，恢复长期可维护状态。 |
 
@@ -206,6 +207,7 @@ proxies:
 
 | Release | Summary |
 | :--- | :--- |
+| **`v1.2.0`** | Performance & stealth release: added zero-dependency **SWR + Singleflight** DNS cache with partial LRU eviction; Linux server **TCP Fast Open** (`tcp.fast_open` with safe fallback); adaptive kernel tuning in `install.sh` (BBR + `fq` + `TFO=3` + memory-tiered buffers); stealth reverse-proxy fallback (stripping `X-Forwarded-*`/`Via`/`X-Powered-By`, rewriting `Origin`/`Referer`/3xx `Location`, 65s Nginx idle alignment) with graceful half-close; eliminated per-packet UDP hot-path allocations. |
 | **`v1.1.0`** | Upgraded to **Go 1.27.5**; added strict SNI guard, streaming first-packet validation with constant-time hash comparison, dual-stack `h2`/`http/1.1` (`h2c`) fallback, Nginx-style error pages, first-16 KiB downstream random TLS record splitting, TCP half-close tuning, `-print-link`, and zero-dependency `install.sh`. |
 | **`v1.0.0`** | Modernized Go build baseline, cleaned up legacy dependencies, and established automated multi-platform GitHub Actions release pipelines. |
 

@@ -3,6 +3,7 @@ package transport
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -45,11 +46,15 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			select {
 			case <-s.ctx.Done():
+				return
 			default:
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
 				log.Error(common.NewError("transport accept error").Base(err))
 				time.Sleep(time.Millisecond * 100)
+				continue
 			}
-			return
 		}
 
 		if tc, ok := tcpConn.(*net.TCPConn); ok {
@@ -161,7 +166,7 @@ func NewServer(ctx context.Context, _ tunnel.Server) (*Server, error) {
 			return nil, common.NewError("invalid plugin type: " + cfg.TransportPlugin.Type)
 		}
 	}
-	tcpListener, err := net.Listen("tcp", listenAddress.String())
+	tcpListener, err := listenTCP(ctx, "tcp", listenAddress.String(), cfg.TCP.FastOpen)
 	if err != nil {
 		return nil, err
 	}

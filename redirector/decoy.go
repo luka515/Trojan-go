@@ -98,26 +98,62 @@ func buildDecoyHandler(cfg FallbackServerConfig) (http.Handler, error) {
 		if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 			return nil, common.NewError("invalid fallback_server reverse_proxy URL: " + cfg.ReverseProxy).Base(err)
 		}
-		rp := httputil.NewSingleHostReverseProxy(target)
-		origDirector := rp.Director
-		rp.Director = func(req *http.Request) {
-			origDirector(req)
-			req.Host = target.Host
-		}
-		rp.Transport = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   10 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          32,
-			IdleConnTimeout:       60 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 15 * time.Second,
-		}
-		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
-			writeNginxError(w, r, http.StatusBadGateway, "502 Bad Gateway", serverHeader)
+		rp := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Host = target.Host
+				// Strip proxy-identifying headers to mimic a native origin server.
+				pr.Out.Header.Del("X-Forwarded-For")
+				pr.Out.Header.Del("X-Forwarded-Host")
+				pr.Out.Header.Del("X-Forwarded-Proto")
+				pr.Out.Header.Del("Forwarded")
+				pr.Out.Header.Del("Via")
+
+				inHost := pr.In.Host
+				if origin := pr.Out.Header.Get("Origin"); origin != "" {
+					if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Host, inHost) {
+						u.Scheme = target.Scheme
+						u.Host = target.Host
+						pr.Out.Header.Set("Origin", u.String())
+					}
+				}
+				if ref := pr.Out.Header.Get("Referer"); ref != "" {
+					if u, err := url.Parse(ref); err == nil && strings.EqualFold(u.Host, inHost) {
+						u.Scheme = target.Scheme
+						u.Host = target.Host
+						pr.Out.Header.Set("Referer", u.String())
+					}
+				}
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Del("X-Powered-By")
+				if loc := resp.Header.Get("Location"); loc != "" {
+					if u, err := url.Parse(loc); err == nil && strings.EqualFold(u.Host, target.Host) {
+						u.Scheme = ""
+						u.Host = ""
+						if u.Path == "" {
+							u.Path = "/"
+						}
+						resp.Header.Set("Location", u.String())
+					}
+				}
+				return nil
+			},
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				DialContext: (&net.Dialer{
+					Timeout:   10 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				ForceAttemptHTTP2:     true,
+				MaxIdleConns:          32,
+				IdleConnTimeout:       65 * time.Second,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 15 * time.Second,
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+				writeNginxError(w, r, http.StatusBadGateway, "502 Bad Gateway", serverHeader)
+			},
 		}
 		return rp, nil
 
@@ -220,7 +256,7 @@ func startDecoyServerWithConfig(ctx context.Context, cfg FallbackServerConfig) (
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout:       65 * time.Second,
 		MaxHeaderBytes:    64 * 1024,
 	}
 
