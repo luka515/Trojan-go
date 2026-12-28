@@ -169,7 +169,7 @@ func (s *Server) acceptLoop() {
 			select {
 			case <-s.ctx.Done():
 			default:
-				log.Fatal(common.NewError("transport accept error" + err.Error()))
+				log.Error(common.NewError("transport accept error").Base(err))
 			}
 			return
 		}
