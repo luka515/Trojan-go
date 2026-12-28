@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Trojan-Go Hardened — 现代 Go 1.27.5 安全加固维护版</title>
-  <meta name="description" content="Trojan-Go Hardened 是基于 Go 1.27.5 构建的现代安全加固维护版：零协议魔改、严格 SNI 证书守卫、ALPN h2/http1.1 双栈回落、前 16 KiB 随机记录切分、零依赖一键部署。" />
-  <meta name="keywords" content="Trojan-Go, Trojan-Go Hardened, Go 1.27.5, 防扫段, SNI 守卫, h2c 回落, 一键脚本, Mihomo, Sing-box" />
+  <title>Trojan-Go Hardened — 现代 Go 1.27.5 安全加固与性能优化维护版</title>
+  <meta name="description" content="Trojan-Go Hardened 是基于 Go 1.27.5 构建的现代安全加固与性能优化维护版：零协议魔改、SWR DNS 缓存、Linux TFO、自适应 BBR 调优、严格 SNI 守卫、隐身反代双栈回落、零依赖一键部署。" />
+  <meta name="keywords" content="Trojan-Go, Trojan-Go Hardened, Go 1.27.5, 防扫段, SNI 守卫, h2c 回落, 隐身反代, TCP Fast Open, BBR, SWR DNS, 一键脚本, Mihomo, Sing-box" />
   <link rel="canonical" href="https://luka515.github.io/Trojan-go/" />
 
   <!-- OpenGraph / Social Card -->
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://luka515.github.io/Trojan-go/" />
-  <meta property="og:title" content="Trojan-Go Hardened — 现代 Go 1.27.5 安全加固维护版" />
-  <meta property="og:description" content="零协议魔改 · 严格 SNI 守卫 · ALPN 真双栈回落 · 零依赖单二进制一键部署。" />
+  <meta property="og:title" content="Trojan-Go Hardened — 现代 Go 1.27.5 安全加固与性能优化维护版" />
+  <meta property="og:description" content="零协议魔改 · SWR DNS 缓存 · Linux TFO & 自适应 BBR · 严格 SNI 守卫与隐身反代双栈回落 · 零依赖一键部署。" />
   <meta property="og:image" content="https://luka515.github.io/Trojan-go/assets/logo.jpg" />
   <meta name="twitter:card" content="summary" />
 
@@ -24,10 +24,11 @@
     "name": "Trojan-Go Hardened",
     "operatingSystem": "Linux, macOS",
     "applicationCategory": "NetworkingApplication",
-    "softwareVersion": "1.1.0",
+    "softwareVersion": "1.2.0",
+    "dateModified": "2026-12-28",
     "url": "https://luka515.github.io/Trojan-go/",
     "downloadUrl": "https://github.com/luka515/Trojan-go/releases",
-    "description": "A hardened, actively maintained Trojan-Go server built with Go 1.27.5 — zero wire-protocol modifications, zero-dependency deployment."
+    "description": "A hardened, performance-tuned Trojan-Go server built with Go 1.27.5 — zero wire-protocol modifications, SWR DNS cache, Linux TFO, stealth reverse-proxy fallback, and zero-dependency deployment."
   }
   </script>
 
@@ -540,7 +541,7 @@
       <a href="#" class="brand">
         <img src="assets/logo.jpg" alt="Trojan-Go Hardened" onerror="this.style.display='none'" />
         <span>Trojan-Go Hardened</span>
-        <span class="brand-tag">v1.1.0</span>
+        <span class="brand-tag">v1.2.0</span>
       </a>
       <nav>
         <a href="#features" data-i18n="nav_features">核心特性</a>
@@ -563,11 +564,11 @@
       <div class="container">
         <div class="pill">
           <span class="pill-dot"></span>
-          <span>Go 1.27.5 · TLS 1.3 · X25519MLKEM768</span>
+          <span>v1.2.0 · Go 1.27.5 · TLS 1.3 · X25519MLKEM768 · TFO &amp; BBR</span>
         </div>
         <h1 data-i18n="hero_title">面向现代网络环境的<br/>Trojan-Go 安全加固维护版</h1>
         <p class="hero-sub" data-i18n="hero_sub">
-          不魔改任何线上协议，100% 兼容 Mihomo、Sing-box、Shadowrocket 等全主流客户端。内置严格 SNI 守卫、ALPN 真双栈回落与前 16 KiB 随机切分，单二进制零依赖一键部署。
+          不魔改任何线上协议，100% 兼容 Mihomo、Sing-box、Shadowrocket 等全主流客户端。集成了严格 SNI 守卫、隐身反代双栈回落、SWR DNS 缓存、Linux TFO 与自适应 BBR 内核调优，单二进制零依赖一键部署。
         </p>
 
         <div class="hero-cta">
@@ -616,8 +617,8 @@
       <div class="container">
         <div class="section-head">
           <div class="section-kicker">HARDENING CAPABILITIES</div>
-          <h2 data-i18n="feat_title">全链路服务端安全加固</h2>
-          <p class="section-desc" data-i18n="feat_desc">针对原版停更带来的 TLS 栈过时、扫段漏证书与回落特征破绽，逐层重构核心防御能力。</p>
+          <h2 data-i18n="feat_title">全链路安全加固与低抖动调优</h2>
+          <p class="section-desc" data-i18n="feat_desc">针对原版停更带来的 TLS 栈过时、扫段漏证书、回落破绽与高并发抖动，逐层重构防御与传输能力。</p>
         </div>
 
         <div class="bento">
@@ -641,8 +642,8 @@
             <div class="card-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             </div>
-            <h3 data-i18n="f3_t">ALPN h2 / http1.1 真双栈回落</h3>
-            <p data-i18n="f3_d">外层默认协商 <code>["h2", "http/1.1"]</code>，内置回落站原生支持 HTTP/1.1 与 <code>h2c</code>，并替换 Go 默认 404 为常规 Nginx HTML 错误页。</p>
+            <h3 data-i18n="f3_t">ALPN 双栈与隐身反代回落</h3>
+            <p data-i18n="f3_d">外层协商 <code>["h2", "http/1.1"]</code>，内置 <code>h2c</code> 回落站支持静默反代：剥离 <code>X-Forwarded-*</code>/<code>Via</code> 特征头、重写 3xx <code>Location</code>、对齐 Nginx 65s 超时与错误页并优雅半关闭。</p>
           </div>
 
           <div class="card">
@@ -657,16 +658,16 @@
             <div class="card-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
             </div>
-            <h3 data-i18n="f5_t">现代 Go 1.27.5 与后量子 TLS</h3>
-            <p data-i18n="f5_d">升级至 Go 1.27.5 最新安全基线，默认开启 <code>X25519MLKEM768</code> 后量子混合密钥交换，全仓通过 <code>go test -race</code> 并发竞态验证。</p>
+            <h3 data-i18n="f5_t">SWR DNS 缓存与零分配 UDP</h3>
+            <p data-i18n="f5_d">内置零依赖 <code>SWR + Singleflight</code> DNS 缓存与 25% 局部淘汰，大幅降低建连解析抖动；消除 UDP 热路径逐包堆分配，全仓通过 <code>go test -race</code> 验证。</p>
           </div>
 
           <div class="card">
             <div class="card-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             </div>
-            <h3 data-i18n="f6_t">传输调优与开箱 CLI</h3>
-            <p data-i18n="f6_d">默认开启 <code>TCP_NODELAY</code>、<code>KeepAlive</code> 与 <code>CloseWrite()</code> 半关闭排空；内置 <code>-print-link</code> 一键打印通用链接与 Mihomo 片段。</p>
+            <h3 data-i18n="f6_t">Linux TFO、自适应 BBR 与 CLI</h3>
+            <p data-i18n="f6_d">新增服务端 <code>tcp.fast_open</code>（受限环境自动降级）；<code>install.sh</code> 自动配置 BBR + <code>fq</code> + <code>TFO=3</code> 与内存分档缓冲；内置 <code>-print-link</code> 一键导出节点配置。</p>
           </div>
         </div>
       </div>
@@ -684,7 +685,7 @@
           <div class="arch-flow">
             <div class="arch-node highlight">
               <div class="arch-node-title">1. TCP 443 · TLS 1.3</div>
-              <div class="arch-node-desc" data-i18n="a1_d">X25519MLKEM768 + ALPN [h2, http/1.1] + 严格 SNI 证书守卫</div>
+              <div class="arch-node-desc" data-i18n="a1_d">TCP Fast Open + X25519MLKEM768 + ALPN [h2, http/1.1] + 严格 SNI 守卫</div>
             </div>
             <div class="arch-arrow">→</div>
             <div class="arch-node">
@@ -699,11 +700,11 @@
               </div>
               <div class="branch">
                 <span class="branch-badge b-fall">FALLBACK</span>
-                <div data-i18n="ab_2">非 Trojan 合法首包 → 毫秒级转交 h2c / HTTP/1.1 拟态回落站</div>
+                <div data-i18n="ab_2">非 Trojan 合法首包 → 毫秒级转交 h2c / 隐身反代拟态回落站并优雅半关闭</div>
               </div>
               <div class="branch">
                 <span class="branch-badge b-pass">PROXY</span>
-                <div data-i18n="ab_3">鉴权通过 → 前 16 KiB 随机切分写入，随后 32 KiB 缓冲池高速直通</div>
+                <div data-i18n="ab_3">鉴权通过 → SWR DNS 极速解析 + 前 16 KiB 随机切分 + 零分配 UDP / 32 KiB 直通</div>
               </div>
             </div>
           </div>
@@ -743,14 +744,21 @@
         <div class="timeline">
           <div class="tl-item">
             <div class="tl-dot"></div>
-            <div class="tl-ver">v1.1.0 · Security Hardening & One-Click Deploy</div>
+            <div class="tl-ver">v1.2.0 · Performance, TFO &amp; Stealth Fallback (2026-12-28)</div>
+            <div class="tl-body" data-i18n="tl_120">
+              性能与隐身进阶：升级 SWR + Singleflight 零依赖 DNS 缓存与局部淘汰；新增 Linux 服务端 TCP Fast Open（tcp.fast_open，受限环境自动降级）；install.sh 集成自适应内核调优（BBR + fq + TFO=3 + 按内存分档缓冲）；强化内置隐身反代回落与优雅半关闭；消除 UDP 热路径逐包堆分配；修复 TLS 层退出竞态。
+            </div>
+          </div>
+          <div class="tl-item">
+            <div class="tl-dot"></div>
+            <div class="tl-ver">v1.1.0 · Security Hardening &amp; One-Click Deploy (2026-12-25)</div>
             <div class="tl-body" data-i18n="tl_110">
               升级至 Go 1.27.5；落地严格 SNI 证书守卫、首包流式快筛与恒定时间比对、ALPN h2/http1.1 (h2c) 双栈回落、Nginx 错误页拟态、前 16 KiB 下行随机切分器、TCP 半关闭优化、-print-link 与零依赖 install.sh 一键脚本。
             </div>
           </div>
           <div class="tl-item">
             <div class="tl-dot"></div>
-            <div class="tl-ver">v1.0.0 · Modern Go Baseline</div>
+            <div class="tl-ver">v1.0.0 · Modern Go Baseline (2026-12-23)</div>
             <div class="tl-body" data-i18n="tl_100">
               脱离历史陈旧依赖，重构现代 Go 构建基线与 GitHub Actions 自动化多平台发版流水线，恢复长期可维护状态。
             </div>
@@ -763,7 +771,7 @@
   <footer>
     <div class="container">
       <div class="footer-inner">
-        <div><strong>Trojan-Go Hardened</strong> · Maintained by <a href="https://github.com/luka515" target="_blank" rel="noopener" style="color:var(--accent)">luka515</a></div>
+        <div><strong>Trojan-Go Hardened</strong> · Maintained by <a href="https://github.com/luka515" target="_blank" rel="noopener" style="color:var(--accent)">luka515</a> · <span style="font-family:var(--mono);font-size:0.8rem">Updated 2026-12-28 13:02 (UTC+8)</span></div>
         <div class="footer-links">
           <a href="https://github.com/luka515/Trojan-go" target="_blank" rel="noopener">GitHub</a>
           <a href="https://github.com/luka515/Trojan-go/releases" target="_blank" rel="noopener">Releases</a>
@@ -802,6 +810,7 @@
     password: "your-strong-password"
     sni: your.domain.com
     udp: true
+    tfo: true
     skip-cert-verify: false
     client-fingerprint: chrome`,
       singbox: `{
@@ -810,6 +819,7 @@
   "server": "your.domain.com",
   "server_port": 443,
   "password": "your-strong-password",
+  "tcp_fast_open": true,
   "tls": {
     "enabled": true,
     "server_name": "your.domain.com",
@@ -858,7 +868,7 @@
         nav_clients: '客户端配置',
         nav_changelog: '版本演进',
         hero_title: '面向现代网络环境的<br/>Trojan-Go 安全加固维护版',
-        hero_sub: '不魔改任何线上协议，100% 兼容 Mihomo、Sing-box、Shadowrocket 等全主流客户端。内置严格 SNI 守卫、ALPN 真双栈回落与前 16 KiB 随机切分，单二进制零依赖一键部署。',
+        hero_sub: '不魔改任何线上协议，100% 兼容 Mihomo、Sing-box、Shadowrocket 等全主流客户端。集成了严格 SNI 守卫、隐身反代双栈回落、SWR DNS 缓存、Linux TFO 与自适应 BBR 内核调优，单二进制零依赖一键部署。',
         cta_release: '下载最新 Release',
         cta_repo: '查看源码仓库',
         tab_install: '一键安装',
@@ -870,30 +880,31 @@
         m_compat: '标准 Trojan 协议兼容',
         m_dep: '内置 ACME 与回落站',
         m_arch: '静态编译 + SHA256 校验',
-        feat_title: '全链路服务端安全加固',
-        feat_desc: '针对原版停更带来的 TLS 栈过时、扫段漏证书与回落特征破绽，逐层重构核心防御能力。',
+        feat_title: '全链路安全加固与低抖动调优',
+        feat_desc: '针对原版停更带来的 TLS 栈过时、扫段漏证书、回落破绽与高并发抖动，逐层重构防御与传输能力。',
         f1_t: '严格 SNI 证书守卫',
         f1_d: '无 SNI（IP 直连全网扫段）或域名不匹配时直接拒绝 TLS 握手，防止真实域名证书被测绘平台关联；支持域名归一化与 <code>SIGHUP</code> 原子热重载。',
         f2_t: '首包逐字节流式快筛',
         f2_d: '替换原版定长阻塞读取，逐字节校验前 56 位小写十六进制与 <code>CRLF</code>，非法探测毫秒级转交回落站；哈希采用恒定时间比对防计时攻击。',
-        f3_t: 'ALPN h2 / http1.1 真双栈回落',
-        f3_d: '外层默认协商 <code>["h2", "http/1.1"]</code>，内置回落站原生支持 HTTP/1.1 与 <code>h2c</code>，并替换 Go 默认 404 为常规 Nginx HTML 错误页。',
+        f3_t: 'ALPN 双栈与隐身反代回落',
+        f3_d: '外层协商 <code>["h2", "http/1.1"]</code>，内置 <code>h2c</code> 回落站支持静默反代：剥离 <code>X-Forwarded-*</code>/<code>Via</code> 特征头、重写 3xx <code>Location</code>、对齐 Nginx 65s 超时与错误页并优雅半关闭。',
         f4_t: '前 16 KiB 下行随机切分',
         f4_d: '认证后前 16 KiB 窗口内将大于 1 KB 的突发下行数据按 <code>256–960 B</code> 随机切分，弱化内层 TLS 包长特征；超阈值后恢复 32 KiB 缓冲池直通。',
-        f5_t: '现代 Go 1.27.5 与后量子 TLS',
-        f5_d: '升级至 Go 1.27.5 最新安全基线，默认开启 <code>X25519MLKEM768</code> 后量子混合密钥交换，全仓通过 <code>go test -race</code> 并发竞态验证。',
-        f6_t: '传输调优与开箱 CLI',
-        f6_d: '默认开启 <code>TCP_NODELAY</code>、<code>KeepAlive</code> 与 <code>CloseWrite()</code> 半关闭排空；内置 <code>-print-link</code> 一键打印通用链接与 Mihomo 片段。',
+        f5_t: 'SWR DNS 缓存与零分配 UDP',
+        f5_d: '内置零依赖 <code>SWR + Singleflight</code> DNS 缓存与 25% 局部淘汰，大幅降低建连解析抖动；消除 UDP 热路径逐包堆分配，全仓通过 <code>go test -race</code> 验证。',
+        f6_t: 'Linux TFO、自适应 BBR 与 CLI',
+        f6_d: '新增服务端 <code>tcp.fast_open</code>（受限环境自动降级）；<code>install.sh</code> 自动配置 BBR + <code>fq</code> + <code>TFO=3</code> 与内存分档缓冲；内置 <code>-print-link</code> 一键导出节点配置。',
         arch_title: '入站流量抗探测分流路径',
         arch_desc: '每一条抵达 443 端口的连接都会经过严格的分层校验，确保扫段器、主动探测器与合法客户端各自落入最优路径。',
-        a1_d: 'X25519MLKEM768 + ALPN [h2, http/1.1] + 严格 SNI 证书守卫',
+        a1_d: 'TCP Fast Open + X25519MLKEM768 + ALPN [h2, http/1.1] + 严格 SNI 守卫',
         a2_d: '逐字节校验 56 位小写 Hex + CRLF，恒定时间比对密码哈希',
         ab_1: '无 SNI / 域名不匹配 → 直接拒绝握手，不暴露真实证书',
-        ab_2: '非 Trojan 合法首包 → 毫秒级转交 h2c / HTTP/1.1 拟态回落站',
-        ab_3: '鉴权通过 → 前 16 KiB 随机切分写入，随后 32 KiB 缓冲池高速直通',
+        ab_2: '非 Trojan 合法首包 → 毫秒级转交 h2c / 隐身反代拟态回落站并优雅半关闭',
+        ab_3: '鉴权通过 → SWR DNS 极速解析 + 前 16 KiB 随机切分 + 零分配 UDP / 32 KiB 直通',
         cli_title: '标准协议，主流客户端即插即用',
         cli_desc: '无需安装任何私有插件，推荐在客户端开启浏览器 TLS 指纹伪装。',
         cl_title: '版本演进',
+        tl_120: '性能与隐身进阶：升级 SWR + Singleflight 零依赖 DNS 缓存与局部淘汰；新增 Linux 服务端 TCP Fast Open（tcp.fast_open，受限环境自动降级）；install.sh 集成自适应内核调优（BBR + fq + TFO=3 + 按内存分档缓冲）；强化内置隐身反代回落与优雅半关闭；消除 UDP 热路径逐包堆分配；修复 TLS 层退出竞态。',
         tl_110: '升级至 Go 1.27.5；落地严格 SNI 证书守卫、首包流式快筛与恒定时间比对、ALPN h2/http1.1 (h2c) 双栈回落、Nginx 错误页拟态、前 16 KiB 下行随机切分器、TCP 半关闭优化、-print-link 与零依赖 install.sh 一键脚本。',
         tl_100: '脱离历史陈旧依赖，重构现代 Go 构建基线与 GitHub Actions 自动化多平台发版流水线，恢复长期可维护状态。',
         disclaimer: '免责声明：本项目仅供网络协议研究、安全测试及合法合规的私有网络通信使用，请自觉遵守部署地及所在国家/地区的相关法律法规。'
@@ -904,7 +915,7 @@
         nav_clients: 'Clients',
         nav_changelog: 'Changelog',
         hero_title: 'Hardened Trojan-Go Server<br/>Built for Modern Networks',
-        hero_sub: '100% standard wire protocol compatible with Mihomo, Sing-box, and Shadowrocket. Featuring strict SNI guard, dual-stack h2c/HTTP1.1 fallback, first-16 KiB random record splitting, and zero-dependency deployment.',
+        hero_sub: '100% standard wire protocol compatible with Mihomo, Sing-box, and Shadowrocket. Featuring strict SNI guard, stealth reverse-proxy & h2c fallback, SWR DNS cache, Linux TFO, adaptive BBR tuning, and zero-dependency deployment.',
         cta_release: 'Download Release',
         cta_repo: 'View Repository',
         tab_install: 'Install',
@@ -916,30 +927,31 @@
         m_compat: 'Standard Trojan Protocol',
         m_dep: 'Built-in ACME & Fallback',
         m_arch: 'Static Binary + SHA256',
-        feat_title: 'Full-Stack Server Hardening',
-        feat_desc: 'Engineered to resolve legacy TLS stacks, bare-IP certificate leaks, and HTTP/2 fallback mismatches without breaking client compatibility.',
+        feat_title: 'Hardening & Low-Jitter Performance',
+        feat_desc: 'Engineered to resolve legacy TLS stacks, bare-IP certificate leaks, fallback mismatches, and high-concurrency latency jitter without breaking client compatibility.',
         f1_t: 'Strict SNI Certificate Guard',
         f1_d: 'Rejects TLS handshakes with missing or mismatched SNI to block bare-IP scanners from correlating your domain certificate. Supports atomic <code>SIGHUP</code> hot-reloading.',
         f2_t: 'Streaming First-Packet Fast-Path',
         f2_d: 'Byte-by-byte validation of the 56-char lowercase hex prefix + <code>CRLF</code> routes invalid probes to fallback within milliseconds, paired with constant-time hash comparison.',
-        f3_t: 'True Dual-Stack ALPN Fallback',
-        f3_d: 'Advertises <code>["h2", "http/1.1"]</code> and serves both HTTP/1.1 and cleartext HTTP/2 (<code>h2c</code>) with Nginx-style HTML error pages instead of Go plain-text 404s.',
+        f3_t: 'Dual-Stack & Stealth Reverse Proxy',
+        f3_d: 'Advertises <code>["h2", "http/1.1"]</code> with native <code>h2c</code> &amp; stealth reverse-proxy fallback: strips <code>X-Forwarded-*</code>/<code>Via</code> headers, rewrites 3xx <code>Location</code>, aligns Nginx 65s timeouts/error pages, and handles graceful half-close.',
         f4_t: 'First-16 KiB Random Splitter',
         f4_d: 'Splits downstream bursts >1 KB into random <code>256–960 B</code> TLS records during the first 16 KiB window to soften handshake size patterns, then switches to 32 KiB <code>sync.Pool</code>.',
-        f5_t: 'Go 1.27.5 & Post-Quantum TLS',
-        f5_d: 'Compiled with Go 1.27.5, enabling <code>X25519MLKEM768</code> hybrid post-quantum key exchange by default and fully verified under <code>go test -race</code>.',
-        f6_t: 'Transport Tuning & CLI Ergonomics',
-        f6_d: 'Enables <code>TCP_NODELAY</code>, <code>KeepAlive</code>, and clean <code>CloseWrite()</code> half-close draining. Includes <code>-print-link</code> for instant URI & Mihomo snippets.',
+        f5_t: 'SWR DNS Cache & Zero-Alloc UDP',
+        f5_d: 'Zero-dependency <code>SWR + Singleflight</code> DNS cache with 25% partial LRU eviction reduces connection jitter; eliminates per-packet UDP heap allocations and passes <code>go test -race</code>.',
+        f6_t: 'Linux TFO, Adaptive BBR & CLI',
+        f6_d: 'Server-side <code>tcp.fast_open</code> with safe fallback on restricted kernels; <code>install.sh</code> tunes BBR + <code>fq</code> + <code>TFO=3</code> and memory-tiered buffers; built-in <code>-print-link</code> URI export.',
         arch_title: 'Inbound Traffic & Anti-Probing Pipeline',
         arch_desc: 'Every connection hitting port 443 passes through layered validation so scanners, active probers, and legitimate clients take distinct paths.',
-        a1_d: 'X25519MLKEM768 + ALPN [h2, http/1.1] + Strict SNI Guard',
+        a1_d: 'TCP Fast Open + X25519MLKEM768 + ALPN [h2, http/1.1] + Strict SNI Guard',
         a2_d: 'Byte-by-byte 56-hex + CRLF check & constant-time hash verify',
         ab_1: 'No SNI / Mismatch → Drop TLS handshake, zero certificate exposure',
-        ab_2: 'Non-Trojan Payload → Route to h2c / HTTP/1.1 Nginx-mimic fallback',
-        ab_3: 'Authenticated → First-16 KiB random split, then 32 KiB pooled relay',
+        ab_2: 'Non-Trojan Payload → Route to h2c / stealth reverse-proxy fallback with half-close',
+        ab_3: 'Authenticated → SWR DNS + 16 KiB random split + zero-alloc UDP / 32 KiB pooled relay',
         cli_title: 'Zero Plugins, Plug-and-Play Clients',
         cli_desc: 'Works natively with all standard Trojan clients. Enabling browser TLS fingerprint mimicry is recommended.',
         cl_title: 'Release Milestones',
+        tl_120: 'Performance & stealth release: zero-dependency SWR + Singleflight DNS cache with partial LRU eviction; Linux server TCP Fast Open (tcp.fast_open with safe fallback); adaptive kernel tuning in install.sh (BBR + fq + TFO=3 + memory-tiered buffers); stealth reverse-proxy fallback & graceful half-close; eliminated per-packet UDP allocations; fixed TLS shutdown race.',
         tl_110: 'Upgraded to Go 1.27.5; added strict SNI guard, streaming first-packet validation, dual-stack h2/http1.1 (h2c) fallback, Nginx error mimicry, first-16 KiB random splitter, TCP half-close tuning, -print-link, and zero-dependency install.sh.',
         tl_100: 'Modernized Go build baseline, cleaned up legacy dependencies, and established automated multi-platform GitHub Actions release pipelines.',
         disclaimer: 'Disclaimer: This project is intended for network protocol research, security testing, and lawful private networking only.'
