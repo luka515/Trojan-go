@@ -54,7 +54,7 @@
 支持 Linux `amd64` / `arm64`，自动下载官方校验二进制、调用内置 ACME 签发证书、配置伪装回落站与 systemd 服务，支持交互式与无交互式部署：
 
 ```bash
-bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh))
+bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)
 ```
 
 常用运维子命令（支持重复调用同一脚本执行）：
