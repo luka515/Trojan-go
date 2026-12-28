@@ -63,7 +63,7 @@ read_tty() {
   else
     read -r -p "${prompt}" val || true
   fi
-  printf -v "${var_name}" '\%s' "${val}"
+  printf -v "${var_name}" '%s' "${val}"
 }
 
 gen_password() {
