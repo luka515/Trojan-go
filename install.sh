@@ -236,6 +236,64 @@ print_link_info() {
   "${BIN_PATH}" -config "${CONFIG_PATH}" -print-link
 }
 
+tune_kernel() {
+  if [ "${SKIP_SYSCTL:-0}" = "1" ]; then
+    info "已设置 SKIP_SYSCTL=1，跳过内核网络参数调优"
+    return 0
+  fi
+
+  if [ ! -w /proc/sys/net/ipv4/tcp_congestion_control ] || [ ! -d /etc/sysctl.d ]; then
+    warn "当前环境无内核参数写入权限（可能是容器虚拟化），跳过网络调优"
+    return 0
+  fi
+
+  local mem_kb=0
+  if [ -r /proc/meminfo ]; then
+    mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+  fi
+  local max_buf=16777216
+  if [ "${mem_kb:-0}" -gt 0 ] && [ "${mem_kb}" -le 1048576 ]; then
+    max_buf=8388608
+  fi
+
+  modprobe tcp_bbr 2>/dev/null || true
+  local avail_cc=""
+  avail_cc="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
+  local use_bbr=0
+  if [[ " ${avail_cc} " == *" bbr "* ]]; then
+    use_bbr=1
+  else
+    warn "当前内核不支持 BBR（可用算法: ${avail_cc:-未知}），仅应用通用 TCP 低延迟参数"
+  fi
+
+  local sysctl_file="/etc/sysctl.d/99-trojan-go.conf"
+  {
+    echo "# Managed by Trojan-Go install.sh (v1.2+ proxy tuning)"
+    if [ "${use_bbr}" -eq 1 ]; then
+      echo "net.core.default_qdisc = fq"
+      echo "net.ipv4.tcp_congestion_control = bbr"
+    fi
+    echo "net.ipv4.tcp_slow_start_after_idle = 0"
+    echo "net.ipv4.tcp_notsent_lowat = 16384"
+    echo "net.ipv4.tcp_mtu_probing = 1"
+    echo "net.ipv4.tcp_fastopen = 3"
+    echo "net.core.rmem_max = ${max_buf}"
+    echo "net.core.wmem_max = ${max_buf}"
+    echo "net.ipv4.tcp_rmem = 4096 87380 ${max_buf}"
+    echo "net.ipv4.tcp_wmem = 4096 65536 ${max_buf}"
+  } > "${sysctl_file}"
+
+  if sysctl -p "${sysctl_file}" >/dev/null 2>&1; then
+    if [ "${use_bbr}" -eq 1 ]; then
+      ok "内核网络调优已生效（BBR + fq + TFO=3 + 缓冲上限 $((max_buf / 1048576))MB）"
+    else
+      ok "通用 TCP 低延迟参数已生效（TFO=3 + 缓冲上限 $((max_buf / 1048576))MB）"
+    fi
+  else
+    warn "部分内核参数加载失败，已保留可用优化（可运行 sysctl -p ${sysctl_file} 查看详情）"
+  fi
+}
+
 do_install() {
   require_root
   detect_arch
@@ -298,6 +356,8 @@ do_install() {
     open_firewall_port "${PORT}"
   fi
 
+  tune_kernel
+
   if command -v systemctl >/dev/null 2>&1; then
     write_systemd_service
     systemctl restart trojan-go
@@ -308,7 +368,7 @@ do_install() {
       warn "服务启动异常，请执行 journalctl -u trojan-go -n 30 --no-pager 查看日志"
     fi
   else
-    warn "当前环境未检测到 systemd，请手动运行: ${BIN_PATH} -config${CONFIG_PATH}"
+    warn "当前环境未检测到 systemd，请手动运行: ${BIN_PATH} -config ${CONFIG_PATH}"
   fi
 
   print_link_info
@@ -326,6 +386,7 @@ do_upgrade() {
   detect_arch
   check_deps
   download_and_install_binary
+  tune_kernel
   if command -v systemctl >/dev/null 2>&1 && [ -f "${SERVICE_PATH}" ]; then
     systemctl restart trojan-go
     sleep 1
@@ -352,6 +413,7 @@ do_uninstall() {
   fi
   rm -f "${BIN_PATH}" "${BIN_PATH}.bak"
   rm -rf "${CONFIG_DIR}" "/var/lib/trojan-go"
+  rm -f "/etc/sysctl.d/99-trojan-go.conf"
   ok "Trojan-Go 已彻底卸载"
 }
 
