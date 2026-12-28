@@ -1,102 +1,129 @@
-<div align="center">
+# Trojan-Go (Modern Hardened Fork)
 
-<img src="assets/logo.jpg" alt="Trojan-Go Hardened Logo" width="128" />
+[![Release](https://img.shields.io/github/v/release/luka515/Trojan-go?style=flat-square)](https://github.com/luka515/Trojan-go/releases)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?style=flat-square&logo=go)](https://go.dev/)
+[![Test](https://github.com/luka515/Trojan-go/actions/workflows/test.yml/badge.svg)](https://github.com/luka515/Trojan-go/actions/workflows/test.yml)
+[![Build and Release](https://github.com/luka515/Trojan-go/actions/workflows/custom-release.yml/badge.svg)](https://github.com/luka515/Trojan-go/actions/workflows/custom-release.yml)
+[![License](https://img.shields.io/github/license/luka515/Trojan-go?style=flat-square)](LICENSE)
 
-# Trojan-Go Hardened
+[简体中文](#简体中文) | [English](#english)
 
-**现代 Go 工具链重构与服务端安全加固维护版 · 零协议魔改 · 零依赖一键部署**  
-*A hardened, actively maintained Trojan-Go server built with Go 1.27.5 — zero wire-protocol modifications, zero-dependency deployment.*
-
-[![Release](https://img.shields.io/github/v/release/luka515/Trojan-go?style=flat-square&color=10b981)](https://github.com/luka515/Trojan-go/releases)
-[![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
-[![Stars](https://img.shields.io/github/stars/luka515/Trojan-go?style=flat-square&color=38bdf8)](https://github.com/luka515/Trojan-go/stargazers)
-[![License](https://img.shields.io/github/license/luka515/Trojan-go?style=flat-square)](https://github.com/luka515/Trojan-go)
-
-**[简体中文](#简体中文)** · **[English](#english)** · **[Releases 下载](https://github.com/luka515/Trojan-go/releases)** · **[项目主页](https://luka515.github.io/Trojan-go/)**
-
-</div>
+> **最后更新 / Last Updated：** `2026-12-28 12:45 (UTC+8)` · 当前最新版本 **`v1.2.0`**
 
 ---
 
+<a id="简体中文"></a>
 ## 简体中文
 
-### 项目简介
-
-**Trojan-Go Hardened** 是面向现代网络环境持续维护的 Trojan-Go 服务端安全加固分支。针对原版项目长期停更、老旧 Go 工具链 TLS 栈过时、无 SNI 扫段易暴露证书、ALPN 回落存在特征破绽等痛点，本项目在不修改任何线上协议规范的前提下，对服务端进行了全链路抗探测加固与部署体验重构。
-
-* **100% 标准协议兼容**：不魔改任何客户端握手与帧格式，直接兼容 **Mihomo (Clash Meta)、Sing-box、Shadowrocket、v2rayN、Stash** 等全主流客户端。
-* **纯服务端单二进制**：内置 ACME 自动证书签发与拟态伪装回落站，无需额外安装 Nginx、Caddy 或 `acme.sh`。
-
----
+本项目是基于原版 [p4gefau1t/trojan-go](https://github.com/p4gefau1t/trojan-go) 的长期维护与深度增强分支。在保持与主流 Trojan 客户端（Mihomo / Clash / Sing-box / Shadowrocket / v2rayN 等）100% 协议兼容的前提下，完成了现代 Go 工具链升级、高并发性能优化、主动探测对抗加固与零依赖一键部署体系建设。
 
 ### 核心特性
 
-* **现代 TLS 与工具链基线（Go 1.27.5）**
-  * 基于 **Go 1.27.5** 构建，默认支持现代 TLS 1.3 与 **`X25519MLKEM768` 后量子混合密钥交换**，全仓通过 `go test -race` 并发竞态验证。
-* **抗主动探测与防资产测绘**
-  * **严格 SNI 证书守卫**：无 SNI（IP 直连全网扫段）或域名不匹配时直接拒绝 TLS 握手，防止真实域名证书被测绘平台关联；支持域名大小写/末尾点号归一化与 `SIGHUP` 证书原子热重载。
-  * **首包逐字节流式快筛**：替换原版定长阻塞读取，逐字节校验前 56 位小写十六进制与 `CRLF`，非法首包毫秒级转交回落站；密码哈希采用恒定时间比对（`subtle.ConstantTimeCompare`）。
-* **高拟态双栈回落与指纹弱化**
-  * **ALPN `h2` / `http/1.1` 真双栈回落**：外层默认协商 `["h2", "http/1.1"]`，内置回落站原生支持 HTTP/1.1 与明文 HTTP/2（`h2c`），消除“协商出 h2 却按 HTTP/1.1 报错”的明显破绽。
-  * **Nginx 风格拟态与超时防护**：替换 Go 默认错误响应头与 404 文本为常规 Nginx HTML 错误页，补齐 `ReadTimeout`、`WriteTimeout` 与 `MaxHeaderBytes` 防慢速探测保护。
-  * **前 16 KiB 下行流量随机记录切分**：认证后前 16 KiB 窗口内对大于 1 KB 的突发下行数据按 **256–960 字节**随机切分写入，弱化内层 TLS 握手突发包长特征；超过阈值后恢复 32 KiB `sync.Pool` 缓冲池直通。
-* **连接性能与传输调优**
-  * 入站 TCP 连接默认启用 `TCP_NODELAY` 与 `KeepAlive`，默认开启 TLS Session Ticket，转发结束采用 `CloseWrite()` 半关闭排空机制避免截断尾包。
-* **开箱即用的运维工具**
-  * 服务端新增 `-print-link`（支持搭配 `-public-host`）命令行参数，一键打印标准 `trojan://` 分享链接与 **Mihomo** 配置片段。
+* **现代构建基线与全自动发布**
+  * 升级至 **Go 1.27.5**，移除历史陈旧依赖，开启 `-tags "full" -trimpath -ldflags "-s -w"` 精简编译。
+  * GitHub Actions 自动构建 `linux/amd64`、`linux/arm64`、`darwin/arm64` 预编译产物并附带 `checksums.txt`（SHA256）。
+* **传输性能与低抖动优化（`v1.2.0` 新增）**
+  * **SWR + Singleflight 零依赖 DNS 缓存**：支持 Stale-While-Revalidate 后台静默续期、并发回源合并与 25% 局部 LRU 淘汰，配合 RFC 8305 Happy Eyeballs 双栈竞速。
+  * **Linux 服务端 TCP Fast Open**：支持 `tcp.fast_open` 监听选项，在容器或受限内核环境下自动安全降级。
+  * **自适应内核网络调优**：一键脚本自动配置 `BBR` + `fq`、`tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=16384`、`tcp_fastopen=3`，并按物理内存分档设置收发缓冲上限（支持 `SKIP_SYSCTL=1` 跳过）。
+  * **UDP 热路径零分配优化**：消除逐包堆内存分配与热路径日志格式化开销，提升 QUIC / UDP 转发效率。
+* **隐身拟态与主动探测防护**
+  * **严格 SNI 证书守卫与首包流式快筛**：恒定时间密码哈希比对，非法探测毫秒级回落。
+  * **ALPN `h2` / `http/1.1` 双栈伪装与隐身反代（`v1.2.0` 强化）**：内置 `h2c` 伪装站支持 `static` 与 `reverse_proxy` 模式；反代模式自动剥离 `X-Forwarded-*` / `Via` / `X-Powered-By` 特征头、重写 `Origin` / `Referer` 及 3xx `Location`、对齐 Nginx 65s 超时与错误页拟态，并支持回落连接优雅半关闭。
+  * **前 16 KiB 下行随机切分器**：随机分散内层 TLS 握手阶段记录包长，降低流量指纹特征。
+  * **内置 ACME（TLS-ALPN-01）**：无需 Nginx / Certbot 即可全自动申请与持久化续期证书。
 
 ---
 
-### 快速开始
+### 一键部署与日常维护
 
-#### 1. 零依赖一键脚本（推荐）
-
-支持 Linux `amd64` / `arm64`，自动下载官方校验二进制、调用内置 ACME 签发证书、配置伪装回落站与 systemd 服务，支持交互式与无交互式部署：
+支持 Debian / Ubuntu / CentOS / Rocky / AlmaLinux（`amd64` 与 `arm64`），全程零外部 Web 依赖：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)
-```
+# 1. 交互式一键部署（自动配置证书、内置伪装站、systemd 服务与内核调优）
+bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh))
 
-常用运维子命令（支持重复调用同一脚本执行）：
-
-```bash
-# 平滑升级至最新 Release 版本
+# 2. 平滑升级至最新 Release 版本（自动保留现有配置并刷新内核调优）
 bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) upgrade
 
-# 重新打印当前节点的 trojan:// 链接与客户端配置
-bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) link
+# 3. 查看节点分享链接与配置摘要
+/usr/bin/trojan-go -config /etc/trojan-go/config.json -print-link
 
-# 彻底卸载服务与配置文件
+# 4. 彻底卸载（清理二进制、配置、证书缓存与内核调优文件）
 bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) uninstall
 ```
 
-#### 2. 手动下载二进制与打印配置
-
-从 [Releases 页面](https://github.com/luka515/Trojan-go/releases) 下载对应架构的静态编译包（含 `checksums.txt` SHA256 校验文件），解压后可直接运行：
+**常用环境变量（非交互式静默部署）**
 
 ```bash
-# 启动服务端
-./trojan-go -config /etc/trojan-go/config.json
-
-# 一键输出标准 trojan:// 链接与 Mihomo 配置片段
-./trojan-go -config /etc/trojan-go/config.json -print-link -public-host your.domain.com
+DOMAIN="node.example.com" PASSWORD="your-strong-password" PORT="443" \
+  bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh))
 ```
+
+| 环境变量 | 说明 | 默认值 |
+| :--- | :--- | :--- |
+| `DOMAIN` | 已解析到本机公网 IP 的域名（勿开 CDN 代理） | 交互输入 |
+| `PASSWORD` | 节点连接密码 | 自动生成 24 位强随机密码 |
+| `PORT` | 监听端口（使用内置 ACME 自动签发需为 `443`） | `443` |
+| `EMAIL` | ACME 证书到期通知邮箱 | `admin@${DOMAIN}` |
+| `SKIP_SYSCTL` | 设为 `1` 时跳过 `sysctl` 内核参数调优 | `0` |
+| `FORCE_OVERWRITE` | 设为 `1` 时强制覆盖已有 `/etc/trojan-go/config.json` | `0` |
 
 ---
 
-### 客户端配置建议
+### 服务端配置参考（`v1.2.0`）
 
-任意支持标准 Trojan 协议的客户端均可直连。以下为 **Mihomo (Clash Meta)** 推荐片段，建议开启浏览器 TLS 指纹伪装：
+一键脚本会自动生成开箱即用的 `/etc/trojan-go/config.json`；如需开启隐身反代回落或自定义上游 DNS，可参考以下字段：
+
+```json
+{
+  "run_type": "server",
+  "local_addr": "0.0.0.0",
+  "local_port": 443,
+  "remote_addr": "127.0.0.1",
+  "remote_port": 8080,
+  "password": [
+    "your-strong-password"
+  ],
+  "ssl": {
+    "sni": "node.example.com",
+    "alpn": ["h2", "http/1.1"],
+    "fallback_addr": "127.0.0.1",
+    "fallback_port": 8080
+  },
+  "tcp": {
+    "no_delay": true,
+    "keep_alive": true,
+    "fast_open": true,
+    "prefer_ipv4": false,
+    "dns_servers": ["1.1.1.1:53", "8.8.8.8:53"]
+  },
+  "fallback_server": {
+    "enabled": true,
+    "listen_addr": "127.0.0.1:8080",
+    "mode": "static",
+    "reverse_proxy": "",
+    "server_header": "nginx/1.24.0"
+  }
+}
+```
+
+> 如需启用隐身反向代理回落，只需将 `fallback_server.mode` 改为 `"reverse_proxy"` 并填写目标站点的 `reverse_proxy` URL（如 `"https://example.org"`），再执行 `systemctl restart trojan-go` 即可。
+
+---
+
+### 客户端配置示例（Clash / Mihomo）
 
 ```yaml
 proxies:
-  - name: "Trojan-Go-Hardened"
+  - name: "Trojan-Go-Node"
     type: trojan
-    server: your.domain.com
+    server: node.example.com
     port: 443
     password: "your-strong-password"
-    sni: your.domain.com
+    sni: node.example.com
     udp: true
+    tfo: true
     skip-cert-verify: false
     client-fingerprint: chrome
 ```
@@ -105,11 +132,11 @@ proxies:
 
 ### 版本演进
 
-| 版本 | 核心里程碑 |
-| :--- | :--- |
-| **`v1.2.0`** | 性能与隐身进阶：升级 **SWR + Singleflight** 零依赖 DNS 缓存与局部淘汰；新增 Linux 服务端 **TCP Fast Open**（`tcp.fast_open`，受限环境自动降级）；`install.sh` 集成自适应内核调优（BBR + `fq` + `TFO=3` + 按内存分档缓冲）；强化内置反代回落（剥离 `X-Forwarded-*`/`Via`/`X-Powered-By`、重写 `Origin`/`Referer`/3xx `Location`、对齐 Nginx 65s 超时）与回落优雅半关闭；消除 UDP 热路径逐包堆分配。 |
-| **`v1.1.0`** | 升级至 **Go 1.27.5**；落地严格 SNI 证书守卫、首包流式快筛与恒定时间比对、ALPN `h2`/`http/1.1`（`h2c`）双栈回落、Nginx 错误页拟态、前 16 KiB 下行随机切分器、TCP 半关闭优化、`-print-link` 与零依赖 `install.sh` 一键脚本。 |
-| **`v1.0.0`** | 脱离历史陈旧依赖，重构现代 Go 构建基线与 GitHub Actions 自动化多平台发版流水线，恢复长期可维护状态。 |
+| 版本 | 发布日期 | 核心里程碑 |
+| :--- | :--- | :--- |
+| **`v1.2.0`** | `2026-12-28` | 性能与隐身进阶：落地 **SWR + Singleflight** 零依赖 DNS 缓存与局部淘汰；新增 Linux 服务端 **TCP Fast Open**（`tcp.fast_open`，受限环境自动降级）；`install.sh` 集成自适应内核调优（BBR + `fq` + `TFO=3` + 按内存分档缓冲）；强化内置反代回落（剥离代理特征头、重写 `Origin`/`Referer`/3xx `Location`、对齐 Nginx 65s 超时）与优雅半关闭；消除 UDP 热路径逐包堆分配；修复 TLS 层关闭时的底层退出竞态。 |
+| **`v1.1.0`** | `2026-12-25` | 升级至 **Go 1.27.5**；落地严格 SNI 证书守卫、首包流式快筛与恒定时间比对、ALPN `h2`/`http/1.1`（`h2c`）双栈回落、Nginx 错误页拟态、前 16 KiB 下行随机切分器、TCP 半关闭优化、`-print-link` 与零依赖 `install.sh` 一键脚本。 |
+| **`v1.0.0`** | `2026-12-23` | 脱离历史陈旧依赖，重构现代 Go 构建基线与 GitHub Actions 自动化多平台发版流水线，恢复长期可维护状态。 |
 
 ---
 
@@ -119,84 +146,68 @@ proxies:
 
 ---
 
+<a id="english"></a>
 ## English
 
-### Overview
+> **Last Updated:** `2026-12-28 12:45 (UTC+8)` · Latest Release: **`v1.2.0`**
 
-**Trojan-Go Hardened** is an actively maintained, server-side hardened edition of Trojan-Go built for modern network environments. While keeping the wire protocol **100% standard and unmodified**, this project overhauls the server with Go 1.27.5, active-probing defenses, realistic dual-stack HTTP fallback, and zero-dependency deployment.
+A modernized, actively maintained fork of [p4gefau1t/trojan-go](https://github.com/p4gefau1t/trojan-go), preserving 100% wire compatibility with mainstream Trojan clients (Mihomo, Clash, Sing-box, Shadowrocket, v2rayN) while introducing a modern Go toolchain, low-jitter performance upgrades, stealth fallback hardening, and a zero-dependency deployment script.
 
-* **Zero Protocol Modifications**: Works out of the box with all mainstream Trojan clients (**Mihomo / Clash Meta, Sing-box, Shadowrocket, v2rayN, Stash**, etc.).
-* **Single Static Binary**: Built-in ACME certificate automation and realistic fallback server — no Nginx, Caddy, or `acme.sh` required.
+### Key Highlights
 
----
-
-### Key Features
-
-* **Modern Go 1.27.5 & TLS Baseline**
-  * Compiled with **Go 1.27.5**, enabling modern TLS 1.3 security fixes and **`X25519MLKEM768` post-quantum hybrid key exchange** by default. Full test suite verified under `go test -race`.
-* **Active Probing & Scanning Defenses**
-  * **Strict SNI Guard**: Rejects TLS handshakes with missing SNI (bare-IP internet scans) or mismatched hostnames to prevent certificate-to-domain correlation. Includes case/trailing-dot normalization and atomic `SIGHUP` certificate hot-reloading.
-  * **Streaming First-Packet Fast-Path**: Replaces fixed-length blocking reads with byte-by-byte validation of the 56-character lowercase hex prefix + `CRLF`, routing invalid traffic to the fallback server within milliseconds. Password hashes are verified via `subtle.ConstantTimeCompare`.
-* **Dual-Stack Fallback & Fingerprint Mitigation**
-  * **True ALPN `h2` & `http/1.1` Fallback**: Advertises `["h2", "http/1.1"]` and dispatches non-Trojan traffic to a built-in fallback server supporting both HTTP/1.1 and cleartext HTTP/2 (`h2c`), eliminating protocol-mismatch errors on HTTP/2 probes.
-  * **Nginx Error Mimicry & Timeouts**: Replaces Go's default plain-text 404 responses with standard Nginx-style HTML error pages, paired with `ReadTimeout`, `WriteTimeout`, and `MaxHeaderBytes` hardening.
-  * **First-16 KiB Downstream Random Record Splitter**: Randomly splits downstream bursts larger than 1 KB into **256–960 byte** TLS records during the first 16 KiB window to soften inner-TLS handshake size patterns, then switches to zero-overhead 32 KiB `sync.Pool` forwarding.
-* **Transport Tuning & CLI Ergonomics**
-  * Enables `TCP_NODELAY`, `KeepAlive`, TLS Session Tickets, and clean TCP half-close draining (`CloseWrite()`).
-  * Built-in `-print-link` flag (with optional `-public-host`) to print standard `trojan://` URIs and ready-to-use **Mihomo** config snippets directly from the server binary.
+* **Modern Toolchain & Automated Releases**
+  * Built on **Go 1.27.5** with `-tags "full" -trimpath -ldflags "-s -w"`.
+  * Automated GitHub Actions builds for `linux/amd64`, `linux/arm64`, and `darwin/arm64` with SHA256 `checksums.txt`.
+* **Performance & Kernel Tuning (`v1.2.0`)**
+  * **SWR + Singleflight DNS Cache**: Zero-dependency stale-while-revalidate refresh, concurrent query coalescing, 25% partial LRU eviction, and RFC 8305 Happy Eyeballs dual-stack racing.
+  * **Linux Server TCP Fast Open**: Configurable via `tcp.fast_open` with graceful degradation on restricted kernels/containers.
+  * **Adaptive Kernel Tuning**: `install.sh` automatically configures `BBR` + `fq`, `tcp_slow_start_after_idle=0`, `tcp_notsent_lowat=16384`, `tcp_fastopen=3`, and memory-tiered socket buffers (opt out via `SKIP_SYSCTL=1`).
+  * **Allocation-Free UDP Hot Path**: Eliminated per-packet heap allocations and hot-path debug formatting for smoother QUIC/UDP relay.
+* **Stealth Fallback & Hardening**
+  * **Strict SNI Guard & Streaming First-Packet Validation**: Constant-time hash verification with fast fallback on invalid probes.
+  * **Dual-Stack `h2`/`http/1.1` (`h2c`) Decoy & Stealth Reverse Proxy (`v1.2.0`)**: Built-in fallback server supporting `static` and `reverse_proxy` modes; strips `X-Forwarded-*` / `Via` / `X-Powered-By`, rewrites `Origin` / `Referer` and 3xx `Location`, aligns with Nginx 65s idle timeouts and error pages, and supports graceful TCP half-close.
+  * **Early 16 KiB Downstream Record Shaping**: Randomizes inner TLS handshake record sizes to reduce traffic fingerprinting.
+  * **Built-in ACME (`TLS-ALPN-01`)**: Automatic certificate issuance and renewal with zero external web server dependencies.
 
 ---
 
-### Quick Start
-
-#### 1. Zero-Dependency One-Click Script (Recommended)
-
-Supports Linux `amd64` / `arm64`. Automatically downloads verified release binaries, provisions TLS certificates via built-in ACME, configures the fallback site, and registers a systemd service (interactive and non-interactive modes supported):
+### Quick Deploy & Maintenance
 
 ```bash
+# 1. Interactive one-click installation
 bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh))
-```
 
-Management subcommands:
-
-```bash
-# Upgrade to the latest GitHub Release
+# 2. Lossless upgrade to the latest Release
 bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) upgrade
 
-# Print current trojan:// share link and client snippet
-bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) link
+# 3. Print share link & node summary
+/usr/bin/trojan-go -config /etc/trojan-go/config.json -print-link
 
-# Uninstall service and remove configuration files
+# 4. Complete uninstall
 bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh)) uninstall
 ```
 
-#### 2. Manual Binary Usage
-
-Download prebuilt static binaries and `checksums.txt` from the [Releases page](https://github.com/luka515/Trojan-go/releases):
+**Non-Interactive Deployment**
 
 ```bash
-# Run the server
-./trojan-go -config /etc/trojan-go/config.json
-
-# Print trojan:// URI and Mihomo snippet
-./trojan-go -config /etc/trojan-go/config.json -print-link -public-host your.domain.com
+DOMAIN="node.example.com" PASSWORD="your-strong-password" PORT="443" \
+  bash <(curl -fsSL [https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh](https://raw.githubusercontent.com/luka515/Trojan-go/master/install.sh))
 ```
 
 ---
 
-### Client Configuration Example
-
-Standard Trojan clients connect directly without plugins. Below is a recommended **Mihomo (Clash Meta)** snippet:
+### Client Configuration Example (Clash / Mihomo)
 
 ```yaml
 proxies:
-  - name: "Trojan-Go-Hardened"
+  - name: "Trojan-Go-Node"
     type: trojan
-    server: your.domain.com
+    server: node.example.com
     port: 443
     password: "your-strong-password"
-    sni: your.domain.com
+    sni: node.example.com
     udp: true
+    tfo: true
     skip-cert-verify: false
     client-fingerprint: chrome
 ```
@@ -205,11 +216,11 @@ proxies:
 
 ### Changelog Highlights
 
-| Release | Summary |
-| :--- | :--- |
-| **`v1.2.0`** | Performance & stealth release: added zero-dependency **SWR + Singleflight** DNS cache with partial LRU eviction; Linux server **TCP Fast Open** (`tcp.fast_open` with safe fallback); adaptive kernel tuning in `install.sh` (BBR + `fq` + `TFO=3` + memory-tiered buffers); stealth reverse-proxy fallback (stripping `X-Forwarded-*`/`Via`/`X-Powered-By`, rewriting `Origin`/`Referer`/3xx `Location`, 65s Nginx idle alignment) with graceful half-close; eliminated per-packet UDP hot-path allocations. |
-| **`v1.1.0`** | Upgraded to **Go 1.27.5**; added strict SNI guard, streaming first-packet validation with constant-time hash comparison, dual-stack `h2`/`http/1.1` (`h2c`) fallback, Nginx-style error pages, first-16 KiB downstream random TLS record splitting, TCP half-close tuning, `-print-link`, and zero-dependency `install.sh`. |
-| **`v1.0.0`** | Modernized Go build baseline, cleaned up legacy dependencies, and established automated multi-platform GitHub Actions release pipelines. |
+| Release | Date | Summary |
+| :--- | :--- | :--- |
+| **`v1.2.0`** | `2026-12-28` | Performance & stealth release: added zero-dependency **SWR + Singleflight** DNS cache with partial LRU eviction; Linux server **TCP Fast Open** (`tcp.fast_open` with safe fallback); adaptive kernel tuning in `install.sh` (BBR + `fq` + `TFO=3` + memory-tiered buffers); stealth reverse-proxy fallback (stripping `X-Forwarded-*`/`Via`/`X-Powered-By`, rewriting `Origin`/`Referer`/3xx `Location`, 65s Nginx idle alignment) with graceful half-close; eliminated per-packet UDP hot-path allocations; fixed TLS server shutdown race. |
+| **`v1.1.0`** | `2026-12-25` | Upgraded to **Go 1.27.5**; added strict SNI guard, streaming first-packet validation with constant-time hash comparison, dual-stack `h2`/`http/1.1` (`h2c`) fallback, Nginx-style error pages, first-16 KiB downstream random TLS record splitting, TCP half-close tuning, `-print-link`, and zero-dependency `install.sh`. |
+| **`v1.0.0`** | `2026-12-23` | Modernized Go build baseline, cleaned up legacy dependencies, and established automated multi-platform GitHub Actions release pipelines. |
 
 ---
 
