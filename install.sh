@@ -115,7 +115,7 @@ download_and_install_binary() {
   fi
   install -m 0755 "${tmp_dir}/trojan-go" "${BIN_PATH}"
   ok "二进制已安装至 ${BIN_PATH}"
-  "${BIN_PATH}" -version | head -n 3
+  "${BIN_PATH}" -version | sed -n '1,3p'
 }
 
 write_systemd_service() {
